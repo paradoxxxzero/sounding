@@ -27,6 +27,11 @@ export class AudioEngine {
     this.spectrumFade = 0;  // bars sink when paused
     this.spectrum = new Uint8Array(this.fftSize / 2);
     this._now = 0;
+
+    // system audio (loopback capture) state
+    this.systemActive = false;
+    this.systemStream = null;
+    this.systemSource = null;
   }
 
   ensureContext() {
@@ -34,11 +39,19 @@ export class AudioEngine {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.gain = this.ctx.createGain();
       this.gain.gain.value = this.volume;
+      // Silent analysis tap: analyser -> mute(0) -> destination. Keeping the
+      // analyser in a chain that reaches destination ensures its inputs (file
+      // gain and/or the system stream) keep being processed, inaudibly.
+      this.mute = this.ctx.createGain();
+      this.mute.gain.value = 0;
+      this.mute.connect(this.ctx.destination);
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = this.fftSize;
       this.analyser.smoothingTimeConstant = 0.78;
+      this.analyser.connect(this.mute);
+      // audible file path + analysis tap
+      this.gain.connect(this.ctx.destination);
       this.gain.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
       this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
       this.timeData = new Uint8Array(this.fftSize);
     }
@@ -117,6 +130,58 @@ export class AudioEngine {
     if (this.source) this.source.loop = b;
   }
 
+  // --- system audio (loopback capture) ---
+
+  // Find the loopback device created by tools/system_audio.sh. Device labels
+  // are only exposed after mic permission is granted, so if labels are empty
+  // we request permission with a throwaway capture first.
+  async findSystemDevice() {
+    const find = (devices) =>
+      devices.find((d) => d.kind === 'audioinput' && /loopback/i.test(d.label));
+    let devices = await navigator.mediaDevices.enumerateDevices();
+    let loopback = find(devices);
+    if (!loopback && devices.some((d) => d.kind === 'audioinput' && d.label === '')) {
+      try {
+        const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+        tmp.getTracks().forEach((t) => t.stop());
+      } catch {
+        return null; // user denied permission
+      }
+      devices = await navigator.mediaDevices.enumerateDevices();
+      loopback = find(devices);
+    }
+    return loopback || null;
+  }
+
+  async startSystemAudio(deviceId) {
+    this.ensureContext();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    this.systemStream = stream;
+    this.systemSource = this.ctx.createMediaStreamSource(stream);
+    this.systemSource.connect(this.analyser);
+    this.systemActive = true;
+    return stream;
+  }
+
+  stopSystemAudio() {
+    if (this.systemSource) {
+      this.systemSource.disconnect();
+      this.systemSource = null;
+    }
+    if (this.systemStream) {
+      this.systemStream.getTracks().forEach((t) => t.stop());
+      this.systemStream = null;
+    }
+    this.systemActive = false;
+  }
+
   get currentTime() {
     if (!this.ctx) return 0;
     return this.playing ? this.ctx.currentTime - this.startedAt : this.offset;
@@ -160,7 +225,7 @@ export class AudioEngine {
     this._now += dt;
     const now = this._now;
 
-    if (this.analyser && this.playing) {
+    if (this.analyser && (this.playing || this.systemActive)) {
       this.analyser.getByteFrequencyData(this.freqData);
       this.analyser.getByteTimeDomainData(this.timeData);
 

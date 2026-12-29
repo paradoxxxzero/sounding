@@ -14,6 +14,7 @@ const paletteBtn = document.getElementById('palette');
 const demoBtn = document.getElementById('demo');
 const fileBtn = document.getElementById('file');
 const fileInput = document.getElementById('file-input');
+const systemBtn = document.getElementById('system');
 const fsBtn = document.getElementById('fs');
 const hint = document.getElementById('hint');
 const dropOverlay = document.getElementById('drop-overlay');
@@ -55,6 +56,26 @@ demoBtn.addEventListener('click', async () => {
   } finally {
     demoBtn.disabled = false;
     if (demoBtn.textContent === '…') demoBtn.textContent = 'demo';
+  }
+});
+
+// --- system audio capture ---
+systemBtn.addEventListener('click', async () => {
+  if (audio.systemActive) {
+    audio.stopSystemAudio();
+    return;
+  }
+  try {
+    const device = await audio.findSystemDevice();
+    if (!device) {
+      alert('System audio loopback not found.\n\nRun tools/system_audio.sh first, then try again.');
+      return;
+    }
+    await audio.startSystemAudio(device.deviceId);
+    hint.hidden = true;
+  } catch (err) {
+    console.error('system audio capture failed:', err);
+    alert('Could not capture system audio: ' + err.message);
   }
 });
 
@@ -143,6 +164,7 @@ function frame() {
   renderer.render(features, now, palette);
 
   playBtn.textContent = audio.playing ? '⏸' : '⏵';
+  systemBtn.classList.toggle('active', audio.systemActive);
   if (audio.duration > 0) {
     if (Math.abs(parseFloat(seekEl.max) - audio.duration) > 0.5) seekEl.max = audio.duration;
     if (!seeking) seekEl.value = audio.currentTime;
