@@ -3,7 +3,7 @@ import { VERT, FRAG } from './shaders.js';
 const UNIFORM_NAMES = [
   'u_resolution', 'u_time', 'u_spectrum',
   'u_bass', 'u_mid', 'u_treble', 'u_level',
-  'u_beat', 'u_beatAge', 'u_palette',
+  'u_beatStrength', 'u_beatAge', 'u_palette',
 ];
 
 export class Renderer {
@@ -88,7 +88,7 @@ export class Renderer {
     gl.uniform1f(u.u_mid, features.mid);
     gl.uniform1f(u.u_treble, features.treble);
     gl.uniform1f(u.u_level, features.level);
-    gl.uniform1f(u.u_beat, features.pulse);
+    gl.uniform1f(u.u_beatStrength, features.beatStrength);
     gl.uniform1f(u.u_beatAge, features.beatAge);
     gl.uniform1i(u.u_palette, palette);
 

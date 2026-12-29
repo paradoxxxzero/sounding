@@ -20,13 +20,21 @@ export class AudioEngine {
     this.mid = 0;
     this.treble = 0;
     this.level = 0;
-    this.pulse = 0;         // beat envelope
-    this.beatAge = 10;      // seconds since last beat (large = no recent beat)
-    this.bassHist = [];
-    this.lastBeatAt = -10;
     this.spectrumFade = 0;  // bars sink when paused
     this.spectrum = new Uint8Array(this.fftSize / 2);
+    this.rawRender = new Uint8Array(this.fftSize / 2);
     this._now = 0;
+
+    // beat detection state
+    this.sensitivityK = 2.2;    // std-dev multiplier for the adaptive threshold; null = off
+    this.beatStrength = 0;      // strength of the last beat (0..1)
+    this.beatAge = 10;          // seconds since last beat (large = no recent beat)
+    this.beatCount = 0;
+    this.lastBeatAt = -10;
+    this.fluxHist = [];
+    this.prevSpectrum = new Uint8Array(this.fftSize / 2);
+    this.rawSpectrum = new Uint8Array(this.fftSize / 2);
+    this.fluxWeights = null;  // per-log-bin low-pass weighting (kick-focused flux)
 
     // system audio (loopback capture) state
     this.systemActive = false;
@@ -49,13 +57,36 @@ export class AudioEngine {
       this.analyser.fftSize = this.fftSize;
       this.analyser.smoothingTimeConstant = 0.78;
       this.analyser.connect(this.mute);
-      // audible file path + analysis tap
+      // Second, lightly smoothed analyser dedicated to onset detection: sharp
+      // spectral flux needs fast magnitude changes the render analyser smears.
+      this.analyserFast = this.ctx.createAnalyser();
+      this.analyserFast.fftSize = this.fftSize;
+      this.analyserFast.smoothingTimeConstant = 0.25;
+      this.analyserFast.connect(this.mute);
+      // audible file path + analysis taps
       this.gain.connect(this.ctx.destination);
       this.gain.connect(this.analyser);
+      this.gain.connect(this.analyserFast);
       this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
+      this.freqDataFast = new Uint8Array(this.analyserFast.frequencyBinCount);
       this.timeData = new Uint8Array(this.fftSize);
+      this.computeFluxWeights();
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+
+  // Per-bin weights for spectral flux: full weight on kick/bass fundamentals,
+  // suppressed treble so hi-hat chatter doesn't register as beats.
+  computeFluxWeights() {
+    const N = this.fftSize / 2;
+    const fMin = 30;
+    const fMax = Math.min(16000, this.ctx.sampleRate * 0.45);
+    const ratio = fMax / fMin;
+    this.fluxWeights = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const fc = fMin * Math.pow(ratio, (i + 0.5) / N);
+      this.fluxWeights[i] = 1 / (1 + Math.pow(fc / 550, 2));
+    }
   }
 
   async loadArrayBuffer(ab) {
@@ -130,6 +161,10 @@ export class AudioEngine {
     if (this.source) this.source.loop = b;
   }
 
+  setSensitivity(k) {
+    this.sensitivityK = k;
+  }
+
   // --- system audio (loopback capture) ---
 
   // Find the loopback device created by tools/system_audio.sh. Device labels
@@ -166,6 +201,7 @@ export class AudioEngine {
     this.systemStream = stream;
     this.systemSource = this.ctx.createMediaStreamSource(stream);
     this.systemSource.connect(this.analyser);
+    this.systemSource.connect(this.analyserFast);
     this.systemActive = true;
     return stream;
   }
@@ -191,32 +227,33 @@ export class AudioEngine {
     return this.buffer ? this.buffer.duration : 0;
   }
 
-  bandAvg(loHz, hiHz, binHz) {
+  bandAvg(src, loHz, hiHz, binHz) {
     const lo = Math.max(1, Math.floor(loHz / binHz));
-    const hi = Math.min(this.freqData.length - 1, Math.ceil(hiHz / binHz));
+    const hi = Math.min(src.length - 1, Math.ceil(hiHz / binHz));
     let sum = 0;
-    for (let i = lo; i <= hi; i++) sum += this.freqData[i];
+    for (let i = lo; i <= hi; i++) sum += src[i];
     return sum / ((hi - lo + 1) * 255);
   }
 
-  // Resample the linear FFT bins onto a log-frequency axis (30 Hz .. ~16 kHz)
-  // so the visualizer spreads energy by perceived pitch instead of clustering
-  // everything in the first few percent of the texture.
-  resampleLog() {
-    const N = this.spectrum.length;
+  // Resample linear FFT bins onto a log-frequency axis (30 Hz .. ~16 kHz) so
+  // the visualizer spreads energy by perceived pitch instead of clustering
+  // everything in the first few percent of the texture. Writes raw magnitudes
+  // (no fade) into dst; callers apply the fade or use it for onset detection.
+  resampleLog(src, dst) {
+    const N = dst.length;
     const binHz = this.ctx.sampleRate / this.fftSize;
     const fMin = 30;
     const fMax = Math.min(16000, this.ctx.sampleRate * 0.45);
     const ratio = fMax / fMin;
-    const bins = this.freqData.length;
+    const bins = src.length;
     for (let i = 0; i < N; i++) {
       const f0 = fMin * Math.pow(ratio, i / N);
       const f1 = fMin * Math.pow(ratio, (i + 1) / N);
       let b0 = Math.max(0, Math.min(bins - 1, Math.floor(f0 / binHz)));
       let b1 = Math.max(b0 + 1, Math.min(bins, Math.ceil(f1 / binHz)));
       let sum = 0;
-      for (let b = b0; b < b1; b++) sum += this.freqData[b];
-      this.spectrum[i] = (sum / (b1 - b0)) * this.spectrumFade;
+      for (let b = b0; b < b1; b++) sum += src[b];
+      dst[i] = sum / (b1 - b0);
     }
   }
 
@@ -230,9 +267,9 @@ export class AudioEngine {
       this.analyser.getByteTimeDomainData(this.timeData);
 
       const binHz = this.ctx.sampleRate / this.fftSize;
-      const bassRaw = this.bandAvg(20, 250, binHz);
-      const midRaw = this.bandAvg(250, 2000, binHz);
-      const trebRaw = this.bandAvg(2000, 10000, binHz);
+      const bassRaw = this.bandAvg(this.freqData, 20, 250, binHz);
+      const midRaw = this.bandAvg(this.freqData, 250, 2000, binHz);
+      const trebRaw = this.bandAvg(this.freqData, 2000, 10000, binHz);
 
       let sum = 0;
       for (let i = 0; i < this.timeData.length; i++) {
@@ -247,18 +284,57 @@ export class AudioEngine {
       this.treble += (trebRaw - this.treble) * k;
       this.level += (levelRaw - this.level) * (1 - Math.exp(-dt * 8));
 
-      // spectrum with fade-in/out, log-frequency resampled
+      // spectrum with fade-in/out, log-frequency resampled (render analyser)
       this.spectrumFade += (1 - this.spectrumFade) * (1 - Math.exp(-dt * 6));
-      this.resampleLog();
+      this.resampleLog(this.freqData, this.rawRender);
+      for (let i = 0; i < this.spectrum.length; i++) {
+        this.spectrum[i] = this.rawRender[i] * this.spectrumFade;
+      }
 
-      // beat detection: bass energy spike over its moving average
-      this.bassHist.push(bassRaw);
-      if (this.bassHist.length > 60) this.bassHist.shift();
-      const mean = this.bassHist.reduce((a, b) => a + b, 0) / this.bassHist.length;
-      if (bassRaw > mean * 1.35 && bassRaw > 0.10 && now - this.lastBeatAt > 0.24) {
-        this.lastBeatAt = now;
-        this.pulse = 1;
-        this.beatAge = 0;
+      // ---- beat detection (fast analyser: sharp onsets) ----
+      this.analyserFast.getByteFrequencyData(this.freqDataFast);
+      this.resampleLog(this.freqDataFast, this.rawSpectrum);
+
+      // spectral flux: low-pass-weighted positive magnitude change on the log
+      // axis (kick-focused; hi-hat chatter is suppressed by the weights)
+      let flux = 0;
+      for (let i = 0; i < this.rawSpectrum.length; i++) {
+        const d = this.rawSpectrum[i] - this.prevSpectrum[i];
+        if (d > 0) flux += this.fluxWeights[i] * d;
+      }
+      flux /= this.rawSpectrum.length * 255;
+      this.prevSpectrum.set(this.rawSpectrum);
+
+      this.fluxHist.push(flux);
+      if (this.fluxHist.length > 90) this.fluxHist.shift();
+
+      if (this.sensitivityK !== null && now - this.lastBeatAt > 0.30) {
+        // Robust adaptive threshold: median + K·robust-std over ~1.5 s of
+        // history. Median/MAD resist contamination by the beat spikes
+        // themselves — mean+std gets pulled up by past kicks and then misses
+        // the next ones. The 0.30 s refractory also gates out eighth-note
+        // intervals (~0.23 s at 128 BPM), biasing toward the quarter grid.
+        const fLen = this.fluxHist.length;
+        const sorted = Array.from(this.fluxHist).sort((a, b) => a - b);
+        const fMed = sorted[fLen >> 1];
+        const devs = Array.from(this.fluxHist, (v) => Math.abs(v - fMed)).sort((a, b) => a - b);
+        const fSigma = 1.4826 * devs[fLen >> 1] + 0.002;
+        const fThresh = fMed + this.sensitivityK * fSigma + 0.003;
+
+        // Flux-only detection: the log-resampled spectrum spreads each low FFT
+        // bin across many log bins, so even pure sub kicks produce strong flux.
+        // A separate bass-energy trigger was removed — on bass-driven tracks it
+        // fired on bass-note attacks between the kicks (off-grid noise).
+        const fluxHit = fLen >= 20 && flux > fThresh && flux > 0.01;
+
+        if (fluxHit) {
+          this.lastBeatAt = now;
+          // strength: how far the onset exceeds the threshold, relative to it
+          const fRatio = Math.max(0, (flux - fThresh) / (fThresh + 0.01));
+          this.beatStrength = Math.min(1, 0.30 + 0.70 * fRatio);
+          this.beatAge = 0;
+          this.beatCount++;
+        }
       }
     } else {
       // idle: everything decays, bars sink
@@ -271,11 +347,12 @@ export class AudioEngine {
       for (let i = 0; i < this.spectrum.length; i++) {
         this.spectrum[i] *= this.spectrumFade;
       }
-      this.bassHist.length = 0;
+      this.fluxHist.length = 0;
+      this.prevSpectrum.fill(0);
+      this.beatStrength *= Math.exp(-dt * 4);
     }
 
-    this.pulse *= Math.exp(-dt * 4.5);
-    this.beatAge += dt;
+    this.beatAge = Math.min(this.beatAge + dt, 10);
 
     return {
       spectrum: this.spectrum,
@@ -283,7 +360,7 @@ export class AudioEngine {
       mid: this.mid,
       treble: this.treble,
       level: this.level,
-      pulse: this.pulse,
+      beatStrength: this.beatStrength,
       beatAge: this.beatAge,
     };
   }

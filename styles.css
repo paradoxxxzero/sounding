@@ -136,3 +136,4 @@ input[type="range"]::-moz-range-thumb {
 
 #seek { flex: 1; }
 #vol { width: 80px; }
+#beat { min-width: 78px; }

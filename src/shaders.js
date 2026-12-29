@@ -21,8 +21,8 @@ uniform float     u_bass;      // 0..1 smoothed band energies
 uniform float     u_mid;
 uniform float     u_treble;
 uniform float     u_level;     // 0..1 overall RMS
-uniform float     u_beat;      // pulse envelope, 1 on beat, decays
-uniform float     u_beatAge;   // seconds since last beat
+uniform float     u_beatStrength;  // strength of the last beat (0..1)
+uniform float     u_beatAge;       // seconds since last beat
 uniform int       u_palette;
 
 out vec4 outColor;
@@ -70,11 +70,17 @@ vec3 palette(float t) {
   return a + b * cos(TAU * (c * t + d));
 }
 
+// Per-effect beat envelope: last beat's strength decaying at its own rate.
+float beatEnv(float rate) {
+  return u_beatStrength * exp(-u_beatAge * rate);
+}
+
 void main() {
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
 
-  // beat zoom kick
-  vec2 p = uv * (1.0 - 0.07 * u_beat);
+  // beat zoom punch
+  float punch = beatEnv(9.0);
+  vec2 p = uv * (1.0 - 0.10 * punch);
 
   float r   = length(p);
   float ang = atan(p.x, p.y);   // 0 at top, +-PI at bottom
@@ -101,8 +107,9 @@ void main() {
   float binNorm = 1.0 - (segIdx + 0.5) / segs;   // log-freq texture: bass bottom, treble top
   float spec = texture(u_spectrum, vec2(binNorm, 0.5)).r;
 
+  float kick = beatEnv(7.0);
   float inner  = 0.30;
-  float barLen = inner + 0.04 + 0.52 * spec;
+  float barLen = inner + 0.04 + 0.52 * spec + 0.045 * kick;
   float d = r - barLen;
   float radial = (1.0 - smoothstep(-0.012, 0.03, d)) * smoothstep(inner - 0.03, inner + 0.02, r);
   float dc = abs(segF - 0.5) * 2.0;
@@ -110,25 +117,27 @@ void main() {
   float bars = radial * lateral;
 
   vec3 barCol = palette(0.15 + spec * 0.7 + u_time * 0.02);
-  col += bars * barCol * (0.5 + 0.9 * spec + 0.5 * u_beat);
+  col += bars * barCol * (0.5 + 0.9 * spec + 0.8 * kick);
 
   // glow trailing the bars
   col += 0.12 * spec * exp(-max(d, 0.0) * 4.0) * lateral * smoothstep(inner - 0.05, inner + 0.05, r) * palette(0.5 + spec);
 
   // thin ring at the bar base
   float ringLine = exp(-abs(r - inner) * 80.0);
-  col += ringLine * palette(0.55 + u_time * 0.03) * (0.20 + 0.40 * u_level);
+  col += ringLine * palette(0.55 + u_time * 0.03) * (0.20 + 0.40 * u_level + 0.50 * beatEnv(10.0));
 
   // ---------- center core ----------
-  float core = exp(-r * (9.0 - 4.5 * u_bass));
-  col += core * (0.10 + 0.45 * u_bass) * (palette(0.6 + u_time * 0.05) * 0.5 + vec3(0.50));
+  float coreBeat = beatEnv(8.0);
+  float core = exp(-r * (13.0 - 5.5 * u_bass - 3.5 * coreBeat));
+  col += core * (0.08 + 0.38 * u_bass + 0.25 * coreBeat) * (palette(0.6 + u_time * 0.05) * 0.6 + vec3(0.22));
 
-  // ---------- beat shockwave ----------
-  float ring = exp(-abs(r - u_beatAge * 1.7) * 22.0) * exp(-u_beatAge * 2.8);
-  col += ring * 0.45 * vec3(0.65, 0.80, 1.0);
+  // ---------- beat shockwave (fast bright + slow wide) ----------
+  float w1 = exp(-abs(r - u_beatAge * 2.4) * 30.0) * exp(-u_beatAge * 4.0);
+  float w2 = exp(-abs(r - u_beatAge * 1.3) * 14.0) * exp(-u_beatAge * 2.2);
+  col += (w1 * 0.55 + w2 * 0.30) * u_beatStrength * vec3(0.65, 0.80, 1.0);
 
   // ---------- post ----------
-  col *= 1.0 + 0.22 * u_beat;                                  // beat flash
+  col *= 1.0 + 0.30 * beatEnv(13.0);                            // beat flash
   col *= 1.0 - 0.50 * smoothstep(0.50, 1.60, r);               // vignette
   col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.025;  // grain
   col = col / (1.0 + 0.55 * col);                              // soft tonemap

@@ -1,0 +1,6 @@
+# test samples (local only, not for commit)
+samples/
+
+# stray artifacts
+*.raw
+*.tmp

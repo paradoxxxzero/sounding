@@ -5,6 +5,9 @@ const canvas = document.getElementById('glcanvas');
 const renderer = new Renderer(canvas);
 const audio = new AudioEngine();
 
+// debug handle for automated checks
+window.__sounding = { audio, renderer };
+
 const playBtn = document.getElementById('play');
 const seekEl = document.getElementById('seek');
 const timeEl = document.getElementById('time');
@@ -15,6 +18,7 @@ const demoBtn = document.getElementById('demo');
 const fileBtn = document.getElementById('file');
 const fileInput = document.getElementById('file-input');
 const systemBtn = document.getElementById('system');
+const beatBtn = document.getElementById('beat');
 const fsBtn = document.getElementById('fs');
 const hint = document.getElementById('hint');
 const dropOverlay = document.getElementById('drop-overlay');
@@ -79,6 +83,25 @@ systemBtn.addEventListener('click', async () => {
   }
 });
 
+// --- beat sensitivity ---
+const SENS_LEVELS = [
+  { label: 'beat off', k: null },
+  { label: 'beat lo', k: 3.0 },
+  { label: 'beat med', k: 2.2 },
+  { label: 'beat hi', k: 1.4 },
+];
+let sensIdx = 2;
+function applySens() {
+  const s = SENS_LEVELS[sensIdx];
+  audio.setSensitivity(s.k);
+  beatBtn.textContent = s.label;
+}
+beatBtn.addEventListener('click', () => {
+  sensIdx = (sensIdx + 1) % SENS_LEVELS.length;
+  applySens();
+});
+applySens();
+
 // --- drag & drop ---
 let dragDepth = 0;
 window.addEventListener('dragenter', (e) => {
@@ -139,6 +162,9 @@ window.addEventListener('keydown', (e) => {
     toggleFullscreen();
   } else if (e.key === 'p') {
     cyclePalette();
+  } else if (e.key === 'b') {
+    sensIdx = (sensIdx + 1) % SENS_LEVELS.length;
+    applySens();
   }
 });
 
