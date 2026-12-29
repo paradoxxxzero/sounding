@@ -853,17 +853,24 @@ float map(vec3 p) {
   float amp = 0.06 + 0.16 * (u_bass * 0.5 + u_sub * 0.5) + 0.07 * beatEnv(6.0) + 0.08 * u_dropEnv;
   float freq = 1.6 + 2.6 * u_treble + 1.0 * u_activity;
   d -= amp * (fbm3(p * freq + u_time * 0.4) - 0.5) * 2.0;
-  // Beat ripple: the strike rings the form — a fine wave runs over the surface
-  // (normals and shadows ripple with it, so the lighting shivers too)
-  d -= 0.03 * u_beatStrength * exp(-u_beatAge * 4.0)
-     * sin(length(p) * 10.0 - u_beatAge * 18.0);
+  // Beat ripple: the strike rings the form — a wave runs over the surface,
+  // brightening on each beat and decaying between. Two things keep it from
+  // glitching: the phase runs on continuous time (u_time), not beatAge, so the
+  // pattern doesn't strobe when the beat counter resets every strike; and it's
+  // kept low-frequency/gentle so it doesn't add a steep gradient that breaks
+  // the ray-march distance bound (the fbm displacement already pushes it).
+  d -= 0.012 * u_beatStrength * exp(-u_beatAge * 4.5)
+     * sin(length(p) * 4.0 - u_time * 6.0);
   return d;
 }
 
 vec3 calcNormal(vec3 p) {
   // epsilon large enough to average over the displacement's high-frequency
-  // detail, so steep slopes don't produce noisy / cracked normals
-  vec2 e = vec2(0.004, 0.0);
+  // detail, so steep slopes don't produce noisy / cracked normals. Scaled up
+  // from 0.004: the displacement amp grew steeper when the bass/sub/beat/drop
+  // axes were added, and the old epsilon started showing crack lines along the
+  // steep slopes.
+  vec2 e = vec2(0.01, 0.0);
   return normalize(vec3(
     map(p + e.xyy) - map(p - e.xyy),
     map(p + e.yxy) - map(p - e.yxy),
