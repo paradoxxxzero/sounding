@@ -826,8 +826,9 @@ float fbm3(vec3 p) {
   float v = 0.0, a = 0.5;
   for (int i = 0; i < 3; i++) {
     v += a * noise3(p);
-    p = p * 2.02 + 11.5;
-    a *= 0.5;
+    p = p * 1.55 + 11.5;
+    a *= 0.42; // faster octave rolloff: the finest octave makes the steepest
+               // spikes, which is what the ray-march tunnels through
   }
   return v;
 }
@@ -849,9 +850,14 @@ float map(vec3 p) {
   p.xz *= rot2(u_time * 0.10 + u_mid * 0.5);
   float d = sdSphere(p, 1.0);
   d = mix(d, sdOctahedron(p, 1.30), u_tonality * 0.65);
-  d = mix(d, sdTorus(p, vec2(0.90, 0.35)), u_dropEnv * 0.55);
-  float amp = 0.06 + 0.16 * (u_bass * 0.5 + u_sub * 0.5) + 0.07 * beatEnv(6.0) + 0.08 * u_dropEnv;
-  float freq = 1.6 + 2.6 * u_treble + 1.0 * u_activity;
+  d = mix(d, sdTorus(p, vec2(0.90, 0.35)), u_dropEnv * 0.42);
+  // Displacement steepness is bounded on purpose: the ray-march steps by
+  // d * step (adaptive, ~0.30), and map()'s gradient is ~1 + amp*2*freq*|grad fbm|.
+  // Keeping amp/freq (and the fbm octave spacing) in these ranges holds the
+  // overshoot under ~1 so the march doesn't tunnel through thin spikes — the
+  // dark cracks this replaces. Raising these further brings the cracks back.
+  float amp = 0.06 + 0.15 * (u_bass * 0.5 + u_sub * 0.5) + 0.06 * beatEnv(6.0) + 0.04 * u_dropEnv;
+  float freq = 1.5 + 1.6 * u_treble + 0.5 * u_activity;
   d -= amp * (fbm3(p * freq + u_time * 0.4) - 0.5) * 2.0;
   // Beat ripple: the strike rings the form — a wave runs over the surface,
   // brightening on each beat and decaying between. Two things keep it from
@@ -916,11 +922,18 @@ void main() {
   if (disc > 0.0) {
     float t = max(-b - sqrt(disc), 0.0);
     float tMax = -b + sqrt(disc);
+    // The fbm displacement makes |grad(map)| well above 1 (amp*2*freq*|grad fbm|),
+    // so map() overestimates the true distance and an aggressive step tunnels
+    // through thin features (the dark cracks this replaces). The step tightens
+    // when the gradient is steepest — drops (amp boost + torus morph) and treble
+    // (finer displacement) — so the overshoot stays under ~1 in every regime;
+    // the iteration budget is raised to match the slower crawl.
+    float step = 0.30 - 0.10 * u_dropEnv - 0.04 * u_treble;
     bool hit = false;
-    for (int i = 0; i < 48; i++) {
+    for (int i = 0; i < 128; i++) {
       float d = map(ro + rd * t);
-      if (d < 0.0015) { hit = true; break; }
-      t += d * 0.60;   // conservative step: displacement breaks the distance bound
+      if (d < 0.0018) { hit = true; break; }
+      t += d * step;
       if (t > tMax) break;
     }
     if (hit) {
