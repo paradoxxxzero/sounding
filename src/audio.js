@@ -1,5 +1,14 @@
 // WebAudio layer: playback, FFT analysis, band energies, beat detection.
 
+// Tempo estimation: inter-onset intervals are folded by octaves into the
+// felt-beat range (80–200 BPM), histogrammed, and the dominant period wins.
+const IOI_LO = 0.30;
+const IOI_HI = 0.75;
+const IOI_BIN = 0.015;
+const IOI_BINS = Math.round((IOI_HI - IOI_LO) / IOI_BIN);
+const GRID_CONF = 0.35;  // min histogram-peak confidence to run the grid
+const SNAP_TOL = 0.10;   // max onset-to-grid distance that snaps the phase
+
 export class AudioEngine {
   constructor() {
     this.ctx = null;
@@ -35,6 +44,15 @@ export class AudioEngine {
     this.prevSpectrum = new Uint8Array(this.fftSize / 2);
     this.rawSpectrum = new Uint8Array(this.fftSize / 2);
     this.fluxWeights = null;  // per-log-bin low-pass weighting (kick-focused flux)
+
+    // tempo / grid state
+    this.onsetTimes = [];      // engine times of recent onsets (tempo estimation)
+    this.beatTimes = [];       // engine times of recent beat firings (debug/analysis)
+    this.ioiHist = new Float32Array(IOI_BINS);
+    this._ioiSmooth = new Float32Array(IOI_BINS);
+    this.tempo = null;         // estimated beat period (seconds)
+    this.tempoConf = 0;        // 0..1 histogram-peak confidence
+    this.gridNext = null;      // predicted time of the next grid beat
 
     // system audio (loopback capture) state
     this.systemActive = false;
@@ -101,6 +119,7 @@ export class AudioEngine {
     this.stopSource();
     this.buffer = await this.ctx.decodeAudioData(ab);
     this.offset = 0;
+    this.resetBeatState();
     this.play();
   }
 
@@ -149,6 +168,7 @@ export class AudioEngine {
 
   seek(t) {
     if (!this.buffer) return;
+    this.resetBeatState();
     t = Math.max(0, Math.min(t, this.buffer.duration - 0.01));
     if (this.playing) {
       this.offset = t;
@@ -170,6 +190,65 @@ export class AudioEngine {
 
   setSensitivity(k) {
     this.sensitivityK = k;
+  }
+
+  resetBeatState() {
+    this.onsetTimes.length = 0;
+    this.beatTimes.length = 0;
+    this.ioiHist.fill(0);
+    this.tempo = null;
+    this.tempoConf = 0;
+    this.gridNext = null;
+  }
+
+  // Estimate the beat period from recent onsets and maintain the beat grid.
+  // Inter-onset intervals are folded by octaves into [IOI_LO, IOI_HI) so
+  // eighth notes and half notes land in the same bucket as the felt quarter;
+  // the smoothed histogram peak (with parabolic sub-bin refinement) is the
+  // period. The grid re-anchors on tempo changes and dies when confidence
+  // drops or onsets go stale (breakdowns).
+  updateTempo() {
+    const t = this.onsetTimes;
+    this.tempoConf = 0;
+    if (t.length < 6) { this.gridNext = null; return; }
+
+    const hist = this.ioiHist;
+    hist.fill(0);
+    let pairs = 0;
+    for (let i = 1; i < t.length; i++) {
+      let d = t[i] - t[i - 1];
+      while (d > IOI_HI) d /= 2;
+      while (d < IOI_LO) d *= 2;
+      const b = Math.floor((d - IOI_LO) / IOI_BIN);
+      if (b >= 0 && b < IOI_BINS) { hist[b]++; pairs++; }
+    }
+    if (pairs < 5) { this.gridNext = null; return; }
+
+    // [1,2,3,2,1] smoothing; peak bin = dominant inter-onset interval
+    const sm = this._ioiSmooth;
+    let best = 0, bestVal = -1;
+    for (let b = 0; b < IOI_BINS; b++) {
+      const h = (i) => (i < 0 || i >= IOI_BINS) ? 0 : hist[i];
+      sm[b] = h(b - 2) + 2 * h(b - 1) + 3 * h(b) + 2 * h(b + 1) + h(b + 2);
+      if (sm[b] > bestVal) { bestVal = sm[b]; best = b; }
+    }
+    // normalized so a perfectly periodic onset stream scores 1.0
+    this.tempoConf = bestVal / (3 * pairs);
+    if (this.tempoConf < GRID_CONF) { this.gridNext = null; return; }
+
+    // parabolic interpolation for sub-bin period accuracy (bin quantization
+    // alone would drift the grid by a whole beat within ~30 beats)
+    const y0 = best > 0 ? sm[best - 1] : sm[best];
+    const y2 = best < IOI_BINS - 1 ? sm[best + 1] : sm[best];
+    const denom = y0 - 2 * bestVal + y2;
+    const delta = denom !== 0 ? 0.5 * (y0 - y2) / denom : 0;
+    const period = IOI_LO + (best + 0.5 + Math.max(-1, Math.min(1, delta))) * IOI_BIN;
+
+    const changed = this.tempo === null || Math.abs(period - this.tempo) / this.tempo > 0.12;
+    if (changed) this.tempo = period;
+    if (changed || this.gridNext === null) {
+      this.gridNext = t[t.length - 1] + this.tempo;
+    }
   }
 
   // --- system audio (loopback capture) ---
@@ -341,7 +420,45 @@ export class AudioEngine {
           this.beatStrength = Math.min(1, 0.30 + 0.70 * fRatio);
           this.beatAge = 0;
           this.beatCount++;
+          this.beatTimes.push(now);
+          if (this.beatTimes.length > 64) this.beatTimes.shift();
+
+          // tempo estimation + grid phase snap
+          this.onsetTimes.push(now);
+          if (this.onsetTimes.length > 24) this.onsetTimes.shift();
+          this.updateTempo();
+          if (this.gridNext !== null) {
+            const k = Math.round((now - this.gridNext) / this.tempo);
+            const g = this.gridNext + k * this.tempo;
+            if (Math.abs(now - g) < SNAP_TOL) this.gridNext = g + this.tempo;
+          }
         }
+      }
+
+      // Grid ghost: a predicted grid beat passed without a detected onset —
+      // fire a reduced-strength pulse. Recovers kicks the flux threshold
+      // missed. Gated by confidence, a level floor, and the refractory.
+      if (this.gridNext !== null && this.tempoConf >= GRID_CONF && this.level > 0.04) {
+        if (now - this.gridNext > 2 * this.tempo) {
+          this.gridNext = now + this.tempo; // badly stale: resync
+        } else if (now >= this.gridNext) {
+          if (now - this.lastBeatAt > 0.30) {
+            this.lastBeatAt = this.gridNext;
+            this.beatStrength = 0.25 + 0.35 * this.tempoConf;
+            this.beatAge = 0;
+            this.beatCount++;
+            this.beatTimes.push(this.gridNext);
+            if (this.beatTimes.length > 64) this.beatTimes.shift();
+          }
+          this.gridNext += this.tempo;
+        }
+      }
+
+      // stale grid: no onset for a while (breakdown) — drop it
+      if (this.gridNext !== null && this.onsetTimes.length &&
+          now - this.onsetTimes[this.onsetTimes.length - 1] > 4) {
+        this.gridNext = null;
+        this.tempoConf = 0;
       }
     } else {
       // idle: everything decays, bars sink
@@ -356,6 +473,7 @@ export class AudioEngine {
       }
       this.fluxHist.length = 0;
       this.prevSpectrum.fill(0);
+      this.resetBeatState();
       this.beatStrength *= Math.exp(-dt * 4);
     }
 

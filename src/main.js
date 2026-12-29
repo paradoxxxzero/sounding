@@ -194,7 +194,8 @@ function frame() {
   if (audio.duration > 0) {
     if (Math.abs(parseFloat(seekEl.max) - audio.duration) > 0.5) seekEl.max = audio.duration;
     if (!seeking) seekEl.value = audio.currentTime;
-    timeEl.textContent = `${fmt(audio.currentTime)} / ${fmt(audio.duration)}`;
+    const bpm = audio.tempo !== null ? ` · ${Math.round(60 / audio.tempo)}` : '';
+    timeEl.textContent = `${fmt(audio.currentTime)} / ${fmt(audio.duration)}${bpm}`;
   }
   requestAnimationFrame(frame);
 }
