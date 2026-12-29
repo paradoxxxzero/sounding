@@ -8,6 +8,11 @@ const IOI_BIN = 0.015;
 const IOI_BINS = Math.round((IOI_HI - IOI_LO) / IOI_BIN);
 const GRID_CONF = 0.35;  // min histogram-peak confidence to run the grid
 const SNAP_TOL = 0.10;   // max onset-to-grid distance that snaps the phase
+// Period refinement: average the actual (folded) IOI values within this
+// window of the histogram peak. Real values beat bin centers — the peak bin
+// plus parabolic interpolation is biased 2–3% by quantization + onset jitter,
+// which is what left the BPM readout off.
+const IOI_WINDOW = 0.05;
 
 export class AudioEngine {
   constructor() {
@@ -50,6 +55,7 @@ export class AudioEngine {
     this.beatTimes = [];       // engine times of recent beat firings (debug/analysis)
     this.ioiHist = new Float32Array(IOI_BINS);
     this._ioiSmooth = new Float32Array(IOI_BINS);
+    this._foldedIOIs = [];     // folded inter-onset intervals (period refinement)
     this.tempo = null;         // estimated beat period (seconds)
     this.tempoConf = 0;        // 0..1 histogram-peak confidence
     this.gridNext = null;      // predicted time of the next grid beat
@@ -204,9 +210,10 @@ export class AudioEngine {
   // Estimate the beat period from recent onsets and maintain the beat grid.
   // Inter-onset intervals are folded by octaves into [IOI_LO, IOI_HI) so
   // eighth notes and half notes land in the same bucket as the felt quarter;
-  // the smoothed histogram peak (with parabolic sub-bin refinement) is the
-  // period. The grid re-anchors on tempo changes and dies when confidence
-  // drops or onsets go stale (breakdowns).
+  // the smoothed histogram peak localizes the dominant region, then the
+  // period is refined by averaging the actual IOI values near that peak.
+  // The grid re-anchors on tempo changes and dies when confidence drops or
+  // onsets go stale (breakdowns).
   updateTempo() {
     const t = this.onsetTimes;
     this.tempoConf = 0;
@@ -214,13 +221,15 @@ export class AudioEngine {
 
     const hist = this.ioiHist;
     hist.fill(0);
+    const folded = this._foldedIOIs;
+    folded.length = 0;
     let pairs = 0;
     for (let i = 1; i < t.length; i++) {
       let d = t[i] - t[i - 1];
       while (d > IOI_HI) d /= 2;
       while (d < IOI_LO) d *= 2;
       const b = Math.floor((d - IOI_LO) / IOI_BIN);
-      if (b >= 0 && b < IOI_BINS) { hist[b]++; pairs++; }
+      if (b >= 0 && b < IOI_BINS) { hist[b]++; pairs++; folded.push(d); }
     }
     if (pairs < 5) { this.gridNext = null; return; }
 
@@ -236,13 +245,15 @@ export class AudioEngine {
     this.tempoConf = bestVal / (3 * pairs);
     if (this.tempoConf < GRID_CONF) { this.gridNext = null; return; }
 
-    // parabolic interpolation for sub-bin period accuracy (bin quantization
-    // alone would drift the grid by a whole beat within ~30 beats)
-    const y0 = best > 0 ? sm[best - 1] : sm[best];
-    const y2 = best < IOI_BINS - 1 ? sm[best + 1] : sm[best];
-    const denom = y0 - 2 * bestVal + y2;
-    const delta = denom !== 0 ? 0.5 * (y0 - y2) / denom : 0;
-    const period = IOI_LO + (best + 0.5 + Math.max(-1, Math.min(1, delta))) * IOI_BIN;
+    // Refine the period: average the actual IOI values near the peak bin.
+    // The histogram only localizes the dominant region; averaging real values
+    // cancels onset jitter and avoids the bin-quantization bias (±IOI_BIN/2).
+    const peakCenter = IOI_LO + (best + 0.5) * IOI_BIN;
+    let sum = 0, count = 0;
+    for (const d of folded) {
+      if (Math.abs(d - peakCenter) <= IOI_WINDOW) { sum += d; count++; }
+    }
+    const period = count >= 3 ? sum / count : peakCenter;
 
     const changed = this.tempo === null || Math.abs(period - this.tempo) / this.tempo > 0.12;
     if (changed) this.tempo = period;
