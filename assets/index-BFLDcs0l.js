@@ -26,6 +26,12 @@ uniform float     u_section;       // 0=groove, 1=build, 2=drop, 3=breakdown
 uniform float     u_brightness;    // 0..1 spectral centroid (dark ↔ bright)
 uniform float     u_dynamics;      // 0..1 crest factor (flat ↔ punchy)
 uniform float     u_activity;      // 0..1 onset density (calm ↔ busy)
+uniform float     u_sub;           // 0..1 sub-bass energy, 20-60 Hz (deep thump)
+uniform float     u_tonality;      // 0..1 spectral flatness inverted (noisy ↔ tonal)
+uniform float     u_rolloff;       // 0..1 spectral rolloff, 85% energy (dark ↔ bright)
+uniform float     u_percussiveness;// 0..1 envelope variability (smooth ↔ bursty)
+uniform float     u_stereoWidth;   // 0..1 inter-channel decorrelation (mono ↔ wide)
+uniform float     u_panorama;      // 0..1 L/R balance (left ↔ centre ↔ right)
 uniform float     u_ghostPulse;    // decaying pulse from predicted (ghost) beats
 uniform float     u_sectionFlash;  // flash at section transitions
 uniform float     u_dropImpact;    // one-shot impact at the exact drop moment
@@ -81,6 +87,17 @@ float beatEnv(float rate) {
   return u_beatStrength * exp(-u_beatAge * rate);
 }
 
+// Signed horizontal bias from the panorama descriptor: -amt (hard left) ..
+// +amt (hard right), 0 at centre. Modes shift their focal point by this so a
+// panned mix visibly leans to that side.
+float panBias(float amt) { return (u_panorama - 0.5) * 2.0 * amt; }
+
+// Grain amplitude: a base amount scaled by how busy and how noisy (atonal)
+// the material is — tonal music stays clean, noisy/busy music gets more grain.
+float grainAmt(float base) {
+  return base * (0.7 + 0.5 * u_activity + 0.9 * (1.0 - u_tonality));
+}
+
 // Tempo-normalized groove: peaks at the beat, eases toward the next.
 // phase/hasGrid/groove are shared by every mode.
 float phase;
@@ -96,10 +113,11 @@ void main() {
   initPhase();
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
 
-  // beat zoom punch + build tension contraction
+  // beat zoom punch + build tension contraction; panorama leans the whole
+  // composition toward the panned side
   float punch = beatEnv(9.0);
   float buildZoom = 1.0 - 0.08 * u_buildTension;  // subtle zoom-in during build
-  vec2 p = uv * (1.0 - 0.10 * punch) * buildZoom;
+  vec2 p = (uv - vec2(panBias(0.12), 0.0)) * (1.0 - 0.10 * punch) * buildZoom;
 
   float r   = length(p);
   float ang = atan(p.x, p.y);   // 0 at top, +-PI at bottom
@@ -117,7 +135,7 @@ void main() {
   );
   float n = fbm(q + 1.2 * warp + u_treble * 0.5);
 
-  float glow = 0.05 + 0.20 * u_level + 0.10 * u_mid + 0.06 * u_brightness;  // bright → airier glow
+  float glow = 0.05 + 0.20 * u_level + 0.10 * u_mid + 0.06 * u_brightness + 0.05 * u_rolloff;  // bright → airier glow
   vec3 col = palette(n * 1.4 + u_time * 0.015) * glow;
   col *= 0.15 + 0.85 * (1.0 - smoothstep(0.2, 2.0, r));
 
@@ -130,7 +148,8 @@ void main() {
 
   float kick = beatEnv(7.0);
   float inner  = 0.30;
-  float barLen = inner + 0.04 + 0.52 * spec + 0.045 * kick;
+  // wide stereo → bars reach further out (more spatial spread)
+  float barLen = inner + 0.04 + 0.52 * spec * (0.80 + 0.40 * u_stereoWidth) + 0.045 * kick;
   float d = r - barLen;
   float radial = (1.0 - smoothstep(-0.012, 0.03, d)) * smoothstep(inner - 0.03, inner + 0.02, r);
   float dc = abs(segF - 0.5) * 2.0;
@@ -149,9 +168,10 @@ void main() {
 
   // ---------- center core ----------
   float coreBeat = beatEnv(8.0);
-  float core = exp(-r * (13.0 - 5.5 * u_bass - 3.5 * coreBeat));
+  // sub-bass swells and softens the core beyond what the bass band covers
+  float core = exp(-r * (13.0 - 5.5 * u_bass - 3.5 * coreBeat - 2.0 * u_sub));
   // bright music → whiter, hotter core
-  col += core * (0.08 + 0.38 * u_bass + 0.25 * coreBeat + 0.10 * groove) * (palette(0.6 + u_time * 0.05) * 0.6 + vec3(0.22 + 0.18 * u_brightness));
+  col += core * (0.08 + 0.38 * u_bass + 0.25 * coreBeat + 0.10 * groove + 0.15 * u_sub) * (palette(0.6 + u_time * 0.05) * 0.6 + vec3(0.22 + 0.18 * u_brightness));
 
   // ---------- beat shockwave (fast bright + slow wide) ----------
   float w1 = exp(-abs(r - u_beatAge * 2.4) * 30.0) * exp(-u_beatAge * 4.0);
@@ -173,12 +193,12 @@ void main() {
   // ---------- post ----------
   // brightness → color temperature: dark = warm, bright = cool
   col *= mix(vec3(1.06, 0.94, 0.88), vec3(0.90, 0.96, 1.06), u_brightness);
-  col *= 1.0 + (0.30 + 0.25 * u_dynamics) * beatEnv(13.0);    // beat flash (punchy → stronger)
+  col *= 1.0 + (0.30 + 0.25 * u_dynamics + 0.20 * u_percussiveness) * beatEnv(13.0);    // beat flash (punchy/bursty → stronger)
   col *= 1.0 + 0.60 * u_dropEnv;                                // drop flash
   col *= 1.0 + 0.30 * u_sectionFlash;                           // section transition flash
   col *= 1.0 - 0.40 * u_calm;                                   // breakdown dim
   col *= 1.0 - 0.50 * smoothstep(0.50, 1.60, r);               // vignette
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * (0.025 + 0.02 * u_activity);  // grain (busy → more)
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.025);  // grain (busy/noisy → more)
   float knee = mix(0.85, 0.40, u_dynamics);                     // punchy → more contrast
   col = col / (1.0 + knee * col);                                // soft tonemap
   col = pow(max(col, vec3(0.0)), vec3(0.85));
@@ -193,12 +213,12 @@ void main() {
   // ---------- background plasma (dim, slow) ----------
   vec2 q = uv * 1.4;
   float n = fbm(q + vec2(u_time * 0.05, u_time * 0.02));
-  vec3 col = palette(n * 1.2 + u_time * 0.01) * (0.03 + 0.10 * u_level + 0.05 * u_brightness);
+  vec3 col = palette(n * 1.2 + u_time * 0.01) * (0.03 + 0.10 * u_level + 0.05 * u_brightness + 0.04 * u_rolloff);
 
   // ---------- spectrum → mirrored waveform ----------
   float sx = gl_FragCoord.x / u_resolution.x;         // 0..1 across the full width (bass → treble)
   float drift = 0.01 * sin(u_time * 0.4);             // gentle horizontal breathing
-  float u0 = clamp(sx + drift, 0.0, 1.0);
+  float u0 = clamp(sx + drift + panBias(0.05), 0.0, 1.0);  // panorama leans the spectrum
   // 5-tap smoothing so the log-spectrum's steps don't read as blocky bands
   float spec = 0.0;
   for (int i = -2; i <= 2; i++) {
@@ -206,8 +226,10 @@ void main() {
   }
   spec /= 5.0;
 
-  // amplitude pumps with level + the tempo-normalized groove
-  float amp = spec * (0.26 + 0.14 * u_level + 0.10 * groove + 0.08 * beatEnv(7.0));
+  // amplitude pumps with level + the tempo-normalized groove; sub swells it,
+  // wide stereo spreads it taller
+  float amp = spec * (0.26 + 0.14 * u_level + 0.10 * groove + 0.08 * beatEnv(7.0) + 0.08 * u_sub)
+            * (0.85 + 0.30 * u_stereoWidth);
   float d = abs(uv.y) - amp;                          // distance outside the waveform
   float body = 1.0 - smoothstep(-0.004, 0.018, d);    // filled waveform
   float edge = exp(-abs(d) * 85.0);                   // bright rim
@@ -234,12 +256,12 @@ void main() {
 
   // ---------- post ----------
   col *= mix(vec3(1.06, 0.94, 0.88), vec3(0.90, 0.96, 1.06), u_brightness);
-  col *= 1.0 + (0.25 + 0.20 * u_dynamics) * beatEnv(13.0);
+  col *= 1.0 + (0.25 + 0.20 * u_dynamics + 0.15 * u_percussiveness) * beatEnv(13.0);
   col *= 1.0 + 0.50 * u_dropEnv;
   col *= 1.0 + 0.30 * u_sectionFlash;
   col *= 1.0 - 0.40 * u_calm;
   col *= 1.0 - 0.45 * smoothstep(0.6, 1.8, r);
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * (0.02 + 0.02 * u_activity);
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.02);
   float knee = mix(0.80, 0.40, u_dynamics);
   col = col / (1.0 + knee * col);
   col = pow(max(col, vec3(0.0)), vec3(0.85));
@@ -250,12 +272,13 @@ void main() {
 void main() {
   initPhase();
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  uv.x -= panBias(0.10);  // panorama leans the whole star field toward the pan side
   float r = length(uv);
 
   // ---------- deep background ----------
   vec2 q = uv * 1.2;
   float n = fbm(q + vec2(0.0, u_time * 0.03));
-  vec3 col = palette(n * 1.2 + u_time * 0.008) * (0.02 + 0.08 * u_level + 0.04 * u_brightness);
+  vec3 col = palette(n * 1.2 + u_time * 0.008) * (0.02 + 0.08 * u_level + 0.04 * u_brightness + 0.03 * u_rolloff);
 
   // ---------- particle field: one drifting, twinkling star per cell ----------
   float density = 7.0;
@@ -270,16 +293,16 @@ void main() {
       float h1 = hash(nc);
       float h2 = hash(nc + 37.0);
       vec2 pos = vec2(h1, h2);
-      // slow drift, unique per star
-      pos += 0.18 * vec2(sin(u_time * (0.2 + 0.3 * h1) + h2 * TAU),
+      // slow drift, unique per star; wide stereo → stars wander further apart
+      pos += (0.18 + 0.12 * u_stereoWidth) * vec2(sin(u_time * (0.2 + 0.3 * h1) + h2 * TAU),
                          cos(u_time * (0.2 + 0.3 * h2) + h1 * TAU));
       float dist = length(cf - vec2(float(ox), float(oy)) - pos);
       // twinkle
       float tw = 0.5 + 0.5 * sin(u_time * (1.5 + 3.0 * h1) + h2 * TAU);
       float size = 0.05 + 0.09 * h1;
       float p = exp(-dist * dist / (size * size)) * tw;
-      // audio reactivity: brightness follows level, groove and beats
-      p *= (0.25 + 0.9 * u_level + 0.7 * groove + 0.6 * beatEnv(6.0));
+      // audio reactivity: brightness follows level, groove, beats and the sub thump
+      p *= (0.25 + 0.9 * u_level + 0.7 * groove + 0.6 * beatEnv(6.0) + 0.4 * u_sub);
       particles += p * palette(h1 * 0.8 + u_time * 0.02);
     }
   }
@@ -295,12 +318,12 @@ void main() {
 
   // ---------- post ----------
   col *= mix(vec3(1.06, 0.94, 0.88), vec3(0.90, 0.96, 1.06), u_brightness);
-  col *= 1.0 + 0.25 * beatEnv(13.0);
+  col *= 1.0 + (0.18 + 0.14 * u_percussiveness) * beatEnv(13.0);
   col *= 1.0 + 0.50 * u_dropEnv;
   col *= 1.0 + 0.30 * u_sectionFlash;
   col *= 1.0 - 0.40 * u_calm;
   col *= 1.0 - 0.45 * smoothstep(0.5, 1.7, r);
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.02);
   col = col / (1.0 + 0.55 * col);
   col = pow(max(col, vec3(0.0)), vec3(0.85));
 
@@ -328,28 +351,30 @@ void main() {
   float n1 = 0.3 + 0.6 * u_bass;
   float n2 = 0.15 + 1.0 * (1.0 - u_treble);
   float rot = u_time * (0.05 + 0.10 * u_activity) + 0.4 * groove;
-  float scale = (0.30 + 0.16 * u_bass + 0.06 * beatEnv(8.0)) * (1.0 + 0.20 * u_dropEnv);
+  float scale = (0.30 + 0.16 * u_bass + 0.06 * beatEnv(8.0) + 0.10 * u_sub) * (1.0 + 0.20 * u_dropEnv);
 
-  vec2 p = mat2(cos(rot), -sin(rot), sin(rot), cos(rot)) * uv;
+  // panorama leans the form; the background field stays centred
+  vec2 p = mat2(cos(rot), -sin(rot), sin(rot), cos(rot)) * (uv - vec2(panBias(0.12), 0.0));
   float theta = atan(p.y, p.x);
   float rs = clamp(superformula(theta, m, n1, n2, n2), 0.05, 4.0) * scale;
   float d = length(p) - rs;
 
   float fill = 1.0 - smoothstep(-0.008, 0.015, d);
   float rim  = exp(-abs(d) * 70.0);
-  float halo = exp(-max(d, 0.0) * 6.0) * 0.35;
+  // wide stereo → the halo spreads further from the form
+  float halo = exp(-max(d, 0.0) * (6.0 - 2.5 * u_stereoWidth)) * 0.35;
 
   vec3 shapeCol = palette(theta / TAU + 0.15 + u_time * 0.02 + r0 * 0.3);
   col += fill * shapeCol * (0.35 + 0.5 * u_level + 0.3 * groove);
   col += rim * (palette(0.6 + u_time * 0.03) * 0.7 + vec3(0.35));
-  col += halo * shapeCol * (0.25 + 0.4 * u_brightness);
+  col += halo * shapeCol * (0.25 + 0.4 * u_brightness + 0.15 * u_rolloff);
 
   // post
   col *= mix(vec3(1.06, 0.94, 0.88), vec3(0.90, 0.96, 1.06), u_brightness);
-  col *= 1.0 + 0.4 * beatEnv(12.0) + 0.6 * u_dropEnv + 0.3 * u_sectionFlash;
+  col *= 1.0 + (0.30 + 0.20 * u_percussiveness) * beatEnv(12.0) + 0.6 * u_dropEnv + 0.3 * u_sectionFlash;
   col *= 1.0 - 0.4 * u_calm;
   col *= 1.0 - 0.45 * smoothstep(0.6, 1.7, r0);
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.02);
   col = col / (1.0 + 0.5 * col);
   col = pow(max(col, vec3(0.0)), vec3(0.85));
   outColor = vec4(col, 1.0);
@@ -358,6 +383,7 @@ void main() {
 void main() {
   initPhase();
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  uv.x -= panBias(0.10);  // panorama leans the curtains toward the pan side
   float t = u_time * 0.04; // slow
 
   // night-sky gradient
@@ -379,8 +405,8 @@ void main() {
   vec3 aurora = vec3(0.0);
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
-    // wavering base of the curtain
-    float baseWave = fbm(vec2(uv.x * (1.2 + 0.3 * fi) + t * (0.4 + 0.2 * fi) + sway + fi * 7.3, fi * 3.1));
+    // wavering base of the curtain; wide stereo stretches the curtains wider
+    float baseWave = fbm(vec2(uv.x * (1.2 + 0.3 * fi) * (1.0 - 0.25 * u_stereoWidth) + t * (0.4 + 0.2 * fi) + sway + fi * 7.3, fi * 3.1));
     float baseY = -0.15 + 0.4 * baseWave;
     float h = uv.y - baseY;                        // height above the base
     // (1 - smoothstep) instead of a reversed-edge smoothstep: edge0 > edge1 is
@@ -393,15 +419,15 @@ void main() {
     // color: shifted by the brightness descriptor (warm ↔ cool)
     vec3 vc = palette(0.3 + 0.15 * fi + baseWave * 0.3 + u_time * 0.008);
     vc = mix(vc, mix(vec3(0.25, 0.9, 0.55), vec3(0.55, 0.35, 0.95), u_brightness), 0.55);
-    aurora += intensity * vc * (0.22 + 0.4 * u_level) * (1.0 - 0.25 * fi);
+    aurora += intensity * vc * (0.22 + 0.4 * u_level + 0.2 * u_sub) * (1.0 - 0.25 * fi);
   }
   col += aurora;
 
   // post: soft, hazy
   col *= 1.0 - 0.35 * smoothstep(0.5, 1.6, length(uv));
-  col *= 1.0 + 0.15 * beatEnv(10.0) + 0.2 * u_dropEnv;
+  col *= 1.0 + (0.12 + 0.10 * u_percussiveness) * beatEnv(10.0) + 0.2 * u_dropEnv;
   col *= 1.0 - 0.3 * u_calm;
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.012;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.012);
   col = col / (1.0 + 0.35 * col);
   col = pow(max(col, vec3(0.0)), vec3(0.9));
   outColor = vec4(col, 1.0);
@@ -410,6 +436,7 @@ void main() {
 void main() {
   initPhase();
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  uv.x -= panBias(0.12);  // panorama shifts the vanishing point toward the pan side
   float r = length(uv) + 0.0001;
   float a = atan(uv.y, uv.x);
 
@@ -430,8 +457,8 @@ void main() {
   vec3 sc = palette(0.2 + specBin * 0.5 + u_time * 0.05);
   col += streak * sc * (0.4 + 0.8 * u_level + 0.5 * specBin) * smoothstep(0.02, 0.25, r);
 
-  // far end of the tunnel glows
-  col += exp(-r * 8.0) * palette(0.6 + u_time * 0.1) * (0.3 + 0.5 * u_level);
+  // far end of the tunnel glows; wide stereo spreads it, sub deepens it
+  col += exp(-r * (8.0 - 3.0 * u_stereoWidth)) * palette(0.6 + u_time * 0.1) * (0.3 + 0.5 * u_level + 0.25 * u_sub);
 
   // beat shockwave rings rushing outward
   float ring = exp(-abs(r - u_beatAge * 3.0) * 15.0) * exp(-u_beatAge * 3.0) * u_beatStrength;
@@ -439,11 +466,11 @@ void main() {
 
   // drop flash + punchy strobe
   col *= 1.0 + 0.8 * u_dropEnv + 0.5 * u_dropImpact;
-  col *= 1.0 + 0.3 * u_dynamics * beatEnv(12.0);
+  col *= 1.0 + (0.3 * u_dynamics + 0.15 * u_percussiveness) * beatEnv(12.0);
 
   // post
   col *= 1.0 - 0.4 * smoothstep(0.6, 1.6, r);
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.03;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.03);
   col = col / (1.0 + 0.5 * col);
   col = pow(max(col, vec3(0.0)), vec3(0.85));
   outColor = vec4(col, 1.0);
@@ -452,6 +479,7 @@ void main() {
 void main() {
   initPhase();
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  uv.x -= panBias(0.15);  // panorama slides the sun & grid toward the pan side
   float horizon = -0.15;
   vec3 col = vec3(0.0);
 
@@ -463,7 +491,7 @@ void main() {
     // retro sun: swells with bass, slatted lower half
     vec2 sunPos = vec2(0.0, horizon + 0.28);
     vec2 sd = uv - sunPos;
-    float sunR = 0.26 + 0.06 * u_bass + 0.03 * beatEnv(6.0);
+    float sunR = 0.26 + 0.06 * u_bass + 0.03 * beatEnv(6.0) + 0.05 * u_sub;
     float sunDist = length(sd);
     float sun = 1.0 - smoothstep(sunR - 0.012, sunR + 0.012, sunDist);
     float slats = step(0.45, fract(sd.y * 26.0 - u_time * 0.6));
@@ -476,7 +504,7 @@ void main() {
     float py = horizon - uv.y;                 // >0 below horizon
     float depth = 0.12 / (py + 0.02);          // larger = farther
     float speed = 1.0 + 3.0 * u_level + 2.0 * beatEnv(7.0);
-    vec2 g = vec2(uv.x * depth * 1.2, depth * 1.2 + u_time * speed);
+    vec2 g = vec2(uv.x * depth * (1.2 - 0.3 * u_stereoWidth), depth * 1.2 + u_time * speed);
     // distance to the nearest grid line in pixel units — fwidth keeps lines thin
     // at every depth (a fixed width in g-space blows up wide near the viewer)
     vec2 gd = abs(fract(g + 0.5) - 0.5) / fwidth(g);
@@ -485,13 +513,13 @@ void main() {
     vec3 gridCol = mix(vec3(0.0, 0.9, 1.0), vec3(1.0, 0.2, 0.8), clamp(depth * 0.1, 0.0, 1.0));
     col = gridCol * gridLine * fade * (0.5 + 0.6 * beatEnv(6.0) + 0.3 * u_level);
     // horizon glow
-    col += exp(-py * 10.0) * vec3(1.0, 0.3, 0.6) * (0.4 + 0.3 * u_level);
+    col += exp(-py * 10.0) * vec3(1.0, 0.3, 0.6) * (0.4 + 0.3 * u_level + 0.2 * u_rolloff);
   }
 
   // post
-  col *= 1.0 + 0.3 * beatEnv(13.0) + 0.5 * u_dropEnv;
+  col *= 1.0 + (0.24 + 0.12 * u_percussiveness) * beatEnv(13.0) + 0.5 * u_dropEnv;
   col *= 1.0 - 0.35 * u_calm;
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.02);
   col = col / (1.0 + 0.5 * col);
   col = pow(max(col, vec3(0.0)), vec3(0.85));
   outColor = vec4(col, 1.0);
@@ -501,13 +529,15 @@ void main() {
   initPhase();
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
 
-  // zoom pulses with bass + beats; rotation rides mid
-  float scale = 1.3 * (1.0 + 0.25 * beatEnv(7.0) + 0.15 * u_bass);
+  // zoom pulses with bass + beats + the sub thump; wide stereo zooms out (more spread)
+  float scale = 1.3 * (1.0 + 0.25 * beatEnv(7.0) + 0.15 * u_bass + 0.10 * u_sub)
+              * (1.0 - 0.15 * u_stereoWidth);
   float ang = u_time * 0.05 + u_mid * 1.2;
-  vec2 z = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * (uv * scale);
+  // panorama leans the fractal's centre
+  vec2 z = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * ((uv - vec2(panBias(0.12), 0.0)) * scale);
 
   // Julia constant morphs slowly + with the music
-  vec2 c = vec2(-0.72 + 0.15 * sin(u_time * 0.11) + 0.10 * u_brightness,
+  vec2 c = vec2(-0.72 + 0.15 * sin(u_time * 0.11) + 0.10 * u_brightness + 0.05 * u_rolloff,
                  0.18 + 0.12 * cos(u_time * 0.13) + 0.10 * u_activity);
 
   float iter = 0.0;
@@ -532,10 +562,10 @@ void main() {
   col += texture(u_spectrum, vec2(clamp(uv.x * 0.5 + 0.5, 0.0, 1.0), 0.5)).r * 0.1 * palette(0.5 + u_time * 0.03);
 
   // post
-  col *= 1.0 + 0.3 * beatEnv(12.0) + 0.5 * u_dropEnv + 0.3 * u_sectionFlash;
+  col *= 1.0 + (0.24 + 0.12 * u_percussiveness) * beatEnv(12.0) + 0.5 * u_dropEnv + 0.3 * u_sectionFlash;
   col *= 1.0 - 0.35 * u_calm;
   col *= 1.0 - 0.55 * smoothstep(0.4, 1.5, length(uv));
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.02);
   col = col / (1.0 + 0.5 * col);
   col = pow(max(col, vec3(0.0)), vec3(0.85));
   outColor = vec4(col, 1.0);
@@ -549,14 +579,16 @@ void main() {
   float field = 0.0;
   for (int i = 0; i < 7; i++) {
     float fi = float(i);
-    float orbit = 0.45 + 0.30 * hash(vec2(fi, 7.0));
+    // wide stereo spreads the orbits; panorama leans the whole cluster
+    float orbit = (0.45 + 0.30 * hash(vec2(fi, 7.0))) * (1.0 + 0.25 * u_stereoWidth);
     vec2 center = vec2(
-      sin(u_time * (0.25 + 0.08 * fi) + fi * 2.4) * orbit,
+      sin(u_time * (0.25 + 0.08 * fi) + fi * 2.4) * orbit + panBias(0.12),
       cos(u_time * (0.22 + 0.07 * fi) + fi * 1.7) * orbit
     );
+    // sub swells the blobs beyond level/beats/drop
     float radius = 0.13 + 0.08 * hash(vec2(fi, 3.0))
                  + 0.04 * sin(u_time * (0.8 + fi * 0.3) + fi)
-                 + 0.06 * u_level + 0.05 * beatEnv(5.0) + 0.06 * u_dropEnv;
+                 + 0.06 * u_level + 0.05 * beatEnv(5.0) + 0.06 * u_dropEnv + 0.06 * u_sub;
     float dd = length(uv - center);
     field += (radius * radius) / (dd * dd + 0.0005);
   }
@@ -568,15 +600,15 @@ void main() {
   // rainbow rings (the raw field spans ~1 at the surface to huge at the core)
   float flog = log(max(field, 0.0001));
   vec3 col = palette(0.32 + flog * 0.06 + u_time * 0.02) * surface * (0.4 + 0.5 * u_level + 0.3 * groove);
-  col += rim * palette(0.55 + u_time * 0.03) * (0.3 + 0.4 * u_brightness);
+  col += rim * palette(0.55 + u_time * 0.03) * (0.3 + 0.4 * u_brightness + 0.15 * u_rolloff);
   col += palette(u_time * 0.01) * 0.03 * (1.0 - surface); // background
 
   // post
   col *= mix(vec3(1.06, 0.94, 0.88), vec3(0.90, 0.96, 1.06), u_brightness);
-  col *= 1.0 + 0.3 * beatEnv(12.0) + 0.5 * u_dropEnv;
+  col *= 1.0 + (0.24 + 0.12 * u_percussiveness) * beatEnv(12.0) + 0.5 * u_dropEnv;
   col *= 1.0 - 0.35 * u_calm;
   col *= 1.0 - 0.4 * smoothstep(0.6, 1.7, length(uv));
-  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * grainAmt(0.02);
   col = col / (1.0 + 0.5 * col);
   col = pow(max(col, vec3(0.0)), vec3(0.85));
   outColor = vec4(col, 1.0);
@@ -586,29 +618,34 @@ void main() {
   initPhase();
   vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
 
-  // glitch intensity: beats, drops, activity
-  float glitch = clamp(u_beatStrength * exp(-u_beatAge * 6.0) * 1.5 + u_dropEnv + u_dropImpact + 0.3 * u_activity, 0.0, 1.0);
+  // glitch intensity: beats, drops, activity — plus noisy (atonal) and bursty
+  // (percussive) material glitches harder, tonal/smooth material stays cleaner
+  float glitch = clamp(u_beatStrength * exp(-u_beatAge * 6.0) * 1.5 + u_dropEnv + u_dropImpact
+                       + 0.3 * u_activity + 0.25 * (1.0 - u_tonality) + 0.2 * u_percussiveness, 0.0, 1.0);
 
   // stutter: quantize time when glitching hard
   float t = u_time;
   if (glitch > 0.5) t = floor(u_time * 8.0) / 8.0;
 
-  // block displacement: shift random rows horizontally
+  // block displacement: shift random rows horizontally; sub drives the
+  // displacement amount, panorama biases it toward the pan side
   float row = floor((uv.y + 1.0) * 14.0);
   float rowHash = hash(vec2(row, floor(t * 10.0)));
-  float shift = (rowHash - 0.5) * 0.5 * glitch * step(0.55, rowHash);
+  float shift = (rowHash - 0.5) * 0.5 * glitch * step(0.55, rowHash) * (1.0 + 0.6 * u_sub)
+              + panBias(0.08) * glitch;
   vec2 guv = vec2(uv.x + shift, uv.y);
 
-  // base: spectrum bands, sampled per channel for RGB separation
-  float sep = 0.006 + 0.025 * glitch;
+  // base: spectrum bands, sampled per channel for RGB separation; wide stereo
+  // spreads the channels further apart
+  float sep = 0.006 + 0.025 * glitch + 0.012 * u_stereoWidth;
   vec2 buv = vec2(guv.x * 0.5 + 0.5, guv.y * 0.5 + 0.5);
   float rr = texture(u_spectrum, vec2(clamp(buv.x + sep, 0.0, 1.0), 0.5)).r;
   float gg = texture(u_spectrum, vec2(clamp(buv.x, 0.0, 1.0), 0.5)).r;
   float bb = texture(u_spectrum, vec2(clamp(buv.x - sep, 0.0, 1.0), 0.5)).r;
   vec3 col = vec3(rr, gg, bb);
 
-  // tint + vertical energy shaping
-  col *= palette(0.3 + rr * 0.5 + t * 0.05);
+  // tint + vertical energy shaping; rolloff shifts the palette toward bright
+  col *= palette(0.3 + rr * 0.5 + t * 0.05 + u_rolloff * 0.2);
   col *= 0.4 + 0.8 * (1.0 - abs(guv.y) * 0.5);
 
   // scanlines
@@ -625,10 +662,10 @@ void main() {
   col = pow(max(col, vec3(0.0)), vec3(0.85));
   outColor = vec4(col, 1.0);
 }
-`],cn=[`u_resolution`,`u_time`,`u_spectrum`,`u_bass`,`u_mid`,`u_treble`,`u_level`,`u_beatStrength`,`u_beatAge`,`u_palette`,`u_dropEnv`,`u_buildTension`,`u_calm`,`u_section`,`u_brightness`,`u_dynamics`,`u_activity`,`u_ghostPulse`,`u_sectionFlash`,`u_dropImpact`,`u_beatPhase`],ln={groove:0,build:1,drop:2,breakdown:3},n=class{constructor(e){this.canvas=e;let t=e.getContext(`webgl2`,{antialias:!1,alpha:!1});if(!t)throw Error(`WebGL2 is not supported by this browser`);this.gl=t,this._contextLost=!1,this._initGL(),this.resize(),e.addEventListener(`webglcontextlost`,e=>{e.preventDefault(),this._contextLost=!0}),e.addEventListener(`webglcontextrestored`,()=>{this._contextLost=!1,this._initGL(),this.resize()}),typeof ResizeObserver<`u`&&(this._ro=new ResizeObserver(()=>this.resize()),this._ro.observe(e)),window.addEventListener(`resize`,()=>this.resize())}_initGL(){let e=this.gl;this.programs=sn.map(e=>this._buildProgram(an,e)),this.vao=e.createVertexArray(),e.bindVertexArray(this.vao),this.uniforms=this.programs.map(t=>{let n={};for(let r of cn)n[r]=e.getUniformLocation(t,r);return n}),this.bins=0,this.spectrumTex=e.createTexture(),e.activeTexture(e.TEXTURE0),e.bindTexture(e.TEXTURE_2D,this.spectrumTex),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_MIN_FILTER,e.LINEAR),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_MAG_FILTER,e.LINEAR),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_WRAP_S,e.CLAMP_TO_EDGE),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_WRAP_T,e.CLAMP_TO_EDGE);for(let t=0;t<this.programs.length;t++)e.useProgram(this.programs[t]),e.uniform1i(this.uniforms[t].u_spectrum,0)}_buildProgram(e,t){let n=this.gl,r=(e,t)=>{let r=n.createShader(e);if(n.shaderSource(r,t),n.compileShader(r),!n.getShaderParameter(r,n.COMPILE_STATUS)){let e=n.getShaderInfoLog(r),i=t.split(`
+`],cn=`u_resolution.u_time.u_spectrum.u_bass.u_mid.u_treble.u_level.u_beatStrength.u_beatAge.u_palette.u_dropEnv.u_buildTension.u_calm.u_section.u_brightness.u_dynamics.u_activity.u_sub.u_tonality.u_rolloff.u_percussiveness.u_stereoWidth.u_panorama.u_ghostPulse.u_sectionFlash.u_dropImpact.u_beatPhase`.split(`.`),ln={groove:0,build:1,drop:2,breakdown:3},n=class{constructor(e){this.canvas=e;let t=e.getContext(`webgl2`,{antialias:!1,alpha:!1});if(!t)throw Error(`WebGL2 is not supported by this browser`);this.gl=t,this._contextLost=!1,this._initGL(),this.resize(),e.addEventListener(`webglcontextlost`,e=>{e.preventDefault(),this._contextLost=!0}),e.addEventListener(`webglcontextrestored`,()=>{this._contextLost=!1,this._initGL(),this.resize()}),typeof ResizeObserver<`u`&&(this._ro=new ResizeObserver(()=>this.resize()),this._ro.observe(e)),window.addEventListener(`resize`,()=>this.resize())}_initGL(){let e=this.gl;this.programs=sn.map(e=>this._buildProgram(an,e)),this.vao=e.createVertexArray(),e.bindVertexArray(this.vao),this.uniforms=this.programs.map(t=>{let n={};for(let r of cn)n[r]=e.getUniformLocation(t,r);return n}),this.bins=0,this.spectrumTex=e.createTexture(),e.activeTexture(e.TEXTURE0),e.bindTexture(e.TEXTURE_2D,this.spectrumTex),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_MIN_FILTER,e.LINEAR),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_MAG_FILTER,e.LINEAR),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_WRAP_S,e.CLAMP_TO_EDGE),e.texParameteri(e.TEXTURE_2D,e.TEXTURE_WRAP_T,e.CLAMP_TO_EDGE);for(let t=0;t<this.programs.length;t++)e.useProgram(this.programs[t]),e.uniform1i(this.uniforms[t].u_spectrum,0)}_buildProgram(e,t){let n=this.gl,r=(e,t)=>{let r=n.createShader(e);if(n.shaderSource(r,t),n.compileShader(r),!n.getShaderParameter(r,n.COMPILE_STATUS)){let e=n.getShaderInfoLog(r),i=t.split(`
 `).map((e,t)=>`${t+1}: ${e}`).join(`
 `);throw Error(`Shader compile failed:
 ${e}
-${i}`)}return r},i=n.createProgram();if(n.attachShader(i,r(n.VERTEX_SHADER,e)),n.attachShader(i,r(n.FRAGMENT_SHADER,t)),n.linkProgram(i),!n.getProgramParameter(i,n.LINK_STATUS))throw Error(`Program link failed: `+n.getProgramInfoLog(i));return i}resize(){let e=Math.min(window.devicePixelRatio||1,2),t=Math.round(this.canvas.clientWidth*e),n=Math.round(this.canvas.clientHeight*e);(this.canvas.width!==t||this.canvas.height!==n)&&(this.canvas.width=t,this.canvas.height=n)}render(e,t,n,r,i){if(this._contextLost)return;let a=this.gl,o=Math.max(0,Math.min(i|0,this.programs.length-1));a.viewport(0,0,this.canvas.width,this.canvas.height),a.useProgram(this.programs[o]),a.bindVertexArray(this.vao);let s=e.spectrum;a.activeTexture(a.TEXTURE0),a.bindTexture(a.TEXTURE_2D,this.spectrumTex),s.length!==this.bins&&(this.bins=s.length,a.texImage2D(a.TEXTURE_2D,0,a.R8,this.bins,1,0,a.RED,a.UNSIGNED_BYTE,null)),a.texSubImage2D(a.TEXTURE_2D,0,0,0,this.bins,1,a.RED,a.UNSIGNED_BYTE,s);let c=this.uniforms[o];a.uniform2f(c.u_resolution,this.canvas.width,this.canvas.height),a.uniform1f(c.u_time,t),a.uniform1f(c.u_bass,e.bass),a.uniform1f(c.u_mid,e.mid),a.uniform1f(c.u_treble,e.treble),a.uniform1f(c.u_level,e.level),a.uniform1f(c.u_beatStrength,e.beatStrength),a.uniform1f(c.u_beatAge,e.beatAge),a.uniform1i(c.u_palette,n),a.uniform1f(c.u_dropEnv,e.dropEnv),a.uniform1f(c.u_buildTension,e.buildTension),a.uniform1f(c.u_calm,e.calm),a.uniform1f(c.u_section,ln[e.section]||0),a.uniform1f(c.u_brightness,e.brightness),a.uniform1f(c.u_dynamics,e.dynamics),a.uniform1f(c.u_activity,e.activity),a.uniform1f(c.u_ghostPulse,r?r.ghostPulse:0),a.uniform1f(c.u_sectionFlash,r?r.sectionFlash:0),a.uniform1f(c.u_dropImpact,r?r.dropImpact:0),a.uniform1f(c.u_beatPhase,e.beatPhase!==null&&e.beatPhase!==void 0?e.beatPhase:-1),a.drawArrays(a.TRIANGLES,0,3)}},dn=new URL(`test_track-CFOgWxm-.wav`,import.meta.url).href,F=new n(document.getElementById(`glcanvas`)),I=new e;window.__sounding={audio:I,renderer:F};var er=document.getElementById(`play`),L=document.getElementById(`seek`),tr=document.getElementById(`time`),nr=document.getElementById(`vol`),rr=document.getElementById(`loop`),r=document.getElementById(`palette`),ar=document.getElementById(`mode`),R=document.getElementById(`demo`),or=document.getElementById(`file`),z=document.getElementById(`file-input`),B=document.getElementById(`system`),V=document.getElementById(`mic`),sr=document.getElementById(`beat`),cr=document.getElementById(`section`),lr=document.getElementById(`fs`),H=document.getElementById(`hint`),U=document.getElementById(`drop-overlay`),ur=document.getElementById(`controls`),dr=4,W=0,ei=[`ring`,`wave`,`stars`,`monolith`,`aurora`,`warp`,`synth`,`fractal`,`liquid`,`glitch`],G=0;function ti(e){if(!isFinite(e)||e<0)return`0:00`;let t=Math.floor(e/60),n=Math.floor(e%60);return`${t}:${String(n).padStart(2,`0`)}`}async function ni(e){try{let t=await e.arrayBuffer();await I.loadArrayBuffer(t),H.hidden=!0}catch(t){console.error(`audio load failed:`,t),H.hidden=!1,H.textContent=`couldn't load "${e.name}" — try another file`}}or.addEventListener(`click`,()=>z.click()),z.addEventListener(`change`,()=>{z.files[0]&&ni(z.files[0])}),R.addEventListener(`click`,async()=>{R.disabled=!0,R.textContent=`…`;try{let e=await fetch(dn);if(!e.ok)throw Error(`HTTP ${e.status}`);await I.loadArrayBuffer(await e.arrayBuffer()),H.hidden=!0}catch(e){console.error(`demo track failed to load:`,e),R.textContent=`demo ✗`}finally{R.disabled=!1,R.textContent===`…`&&(R.textContent=`demo`)}}),B.addEventListener(`click`,async()=>{if(I.systemActive)I.stopSystemAudio();else{B.disabled=!0;try{let e=await I.findSystemDevice();if(!e){alert(`System audio loopback not found.
+${i}`)}return r},i=n.createProgram();if(n.attachShader(i,r(n.VERTEX_SHADER,e)),n.attachShader(i,r(n.FRAGMENT_SHADER,t)),n.linkProgram(i),!n.getProgramParameter(i,n.LINK_STATUS))throw Error(`Program link failed: `+n.getProgramInfoLog(i));return i}resize(){let e=Math.min(window.devicePixelRatio||1,2),t=Math.round(this.canvas.clientWidth*e),n=Math.round(this.canvas.clientHeight*e);(this.canvas.width!==t||this.canvas.height!==n)&&(this.canvas.width=t,this.canvas.height=n)}render(e,t,n,r,i){if(this._contextLost)return;let a=this.gl,o=Math.max(0,Math.min(i|0,this.programs.length-1));a.viewport(0,0,this.canvas.width,this.canvas.height),a.useProgram(this.programs[o]),a.bindVertexArray(this.vao);let s=e.spectrum;a.activeTexture(a.TEXTURE0),a.bindTexture(a.TEXTURE_2D,this.spectrumTex),s.length!==this.bins&&(this.bins=s.length,a.texImage2D(a.TEXTURE_2D,0,a.R8,this.bins,1,0,a.RED,a.UNSIGNED_BYTE,null)),a.texSubImage2D(a.TEXTURE_2D,0,0,0,this.bins,1,a.RED,a.UNSIGNED_BYTE,s);let c=this.uniforms[o];a.uniform2f(c.u_resolution,this.canvas.width,this.canvas.height),a.uniform1f(c.u_time,t),a.uniform1f(c.u_bass,e.bass),a.uniform1f(c.u_mid,e.mid),a.uniform1f(c.u_treble,e.treble),a.uniform1f(c.u_level,e.level),a.uniform1f(c.u_beatStrength,e.beatStrength),a.uniform1f(c.u_beatAge,e.beatAge),a.uniform1i(c.u_palette,n),a.uniform1f(c.u_dropEnv,e.dropEnv),a.uniform1f(c.u_buildTension,e.buildTension),a.uniform1f(c.u_calm,e.calm),a.uniform1f(c.u_section,ln[e.section]||0),a.uniform1f(c.u_brightness,e.brightness),a.uniform1f(c.u_dynamics,e.dynamics),a.uniform1f(c.u_activity,e.activity),a.uniform1f(c.u_sub,e.sub),a.uniform1f(c.u_tonality,e.tonality),a.uniform1f(c.u_rolloff,e.rolloff),a.uniform1f(c.u_percussiveness,e.percussiveness),a.uniform1f(c.u_stereoWidth,e.stereoWidth),a.uniform1f(c.u_panorama,e.panorama),a.uniform1f(c.u_ghostPulse,r?r.ghostPulse:0),a.uniform1f(c.u_sectionFlash,r?r.sectionFlash:0),a.uniform1f(c.u_dropImpact,r?r.dropImpact:0),a.uniform1f(c.u_beatPhase,e.beatPhase!==null&&e.beatPhase!==void 0?e.beatPhase:-1),a.drawArrays(a.TRIANGLES,0,3)}},dn=new URL(`test_track-CFOgWxm-.wav`,import.meta.url).href,F=new n(document.getElementById(`glcanvas`)),I=new e;window.__sounding={audio:I,renderer:F};var er=document.getElementById(`play`),L=document.getElementById(`seek`),tr=document.getElementById(`time`),nr=document.getElementById(`vol`),rr=document.getElementById(`loop`),r=document.getElementById(`palette`),ar=document.getElementById(`mode`),R=document.getElementById(`demo`),or=document.getElementById(`file`),z=document.getElementById(`file-input`),B=document.getElementById(`system`),V=document.getElementById(`mic`),sr=document.getElementById(`beat`),cr=document.getElementById(`section`),lr=document.getElementById(`fs`),H=document.getElementById(`hint`),U=document.getElementById(`drop-overlay`),ur=document.getElementById(`controls`),dr=4,W=0,ei=[`ring`,`wave`,`stars`,`monolith`,`aurora`,`warp`,`synth`,`fractal`,`liquid`,`glitch`],G=0;function ti(e){if(!isFinite(e)||e<0)return`0:00`;let t=Math.floor(e/60),n=Math.floor(e%60);return`${t}:${String(n).padStart(2,`0`)}`}async function ni(e){try{let t=await e.arrayBuffer();await I.loadArrayBuffer(t),H.hidden=!0}catch(t){console.error(`audio load failed:`,t),H.hidden=!1,H.textContent=`couldn't load "${e.name}" — try another file`}}or.addEventListener(`click`,()=>z.click()),z.addEventListener(`change`,()=>{z.files[0]&&ni(z.files[0])}),R.addEventListener(`click`,async()=>{R.disabled=!0,R.textContent=`…`;try{let e=await fetch(dn);if(!e.ok)throw Error(`HTTP ${e.status}`);await I.loadArrayBuffer(await e.arrayBuffer()),H.hidden=!0}catch(e){console.error(`demo track failed to load:`,e),R.textContent=`demo ✗`}finally{R.disabled=!1,R.textContent===`…`&&(R.textContent=`demo`)}}),B.addEventListener(`click`,async()=>{if(I.systemActive)I.stopSystemAudio();else{B.disabled=!0;try{let e=await I.findSystemDevice();if(!e){alert(`System audio loopback not found.
 
 Run tools/system_audio.sh first, then try again.`);return}await I.startSystemAudio(e.deviceId),H.hidden=!0}catch(e){console.error(`system audio capture failed:`,e),alert(`Could not capture system audio: `+e.message)}finally{B.disabled=!1}}}),V.addEventListener(`click`,async()=>{if(I.micActive)I.stopMic();else{V.disabled=!0;try{await I.startMic(),H.hidden=!0}catch(e){console.error(`microphone capture failed:`,e),alert(`Could not access microphone: `+e.message)}finally{V.disabled=!1}}});var K=[{label:`beat off`,k:null},{label:`beat lo`,k:3},{label:`beat med`,k:2.2},{label:`beat hi`,k:1.4}],q=2;function J(){let e=K[q];I.setSensitivity(e.k),sr.textContent=e.label}sr.addEventListener(`click`,()=>{q=(q+1)%K.length,J()}),J();var Y={ghostPulse:0,sectionFlash:0,dropImpact:0};I.on(`beat`,({strength:e,ghost:t})=>{t&&(Y.ghostPulse=Math.min(1,Y.ghostPulse+.6*e))}),I.on(`section`,()=>{Y.sectionFlash=1}),I.on(`drop`,()=>{Y.dropImpact=1}),I.on(`ended`,()=>{H.hidden=!1,H.textContent=`track ended — drop a file or load the demo`});var X=0;window.addEventListener(`dragenter`,e=>{e.preventDefault(),X++,U.classList.add(`active`)}),window.addEventListener(`dragover`,e=>e.preventDefault()),window.addEventListener(`dragleave`,()=>{--X<=0&&(X=0,U.classList.remove(`active`))}),window.addEventListener(`drop`,e=>{e.preventDefault(),X=0,U.classList.remove(`active`);let t=e.dataTransfer.files[0];t&&ni(t)}),er.addEventListener(`click`,()=>I.toggle()),rr.addEventListener(`click`,()=>{I.setLoop(!I.loop),rr.classList.toggle(`active`,I.loop)}),nr.addEventListener(`input`,()=>I.setVolume(parseFloat(nr.value)));var Z=!1;function ri(){W=(W+1)%dr}function Q(){G=(G+1)%ei.length,ar.textContent=ei[G]}function ii(){document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}L.addEventListener(`pointerdown`,()=>{Z=!0}),window.addEventListener(`pointerup`,()=>{Z=!1}),L.addEventListener(`input`,()=>{I.duration&&I.seek(parseFloat(L.value))}),r.addEventListener(`click`,ri),ar.addEventListener(`click`,Q),lr.addEventListener(`click`,ii),window.addEventListener(`keydown`,e=>{e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement||(e.code===`Space`?(e.preventDefault(),I.toggle()):e.key===`f`?ii():e.key===`p`?ri():e.key===`m`?Q():e.key===`b`&&(q=(q+1)%K.length,J()))});var ai;function $(){ur.classList.remove(`idle`),clearTimeout(ai),ai=setTimeout(()=>ur.classList.add(`idle`),3e3)}window.addEventListener(`mousemove`,$),window.addEventListener(`keydown`,$),$();var oi=performance.now()/1e3;function si(){let e=performance.now()/1e3,t=Math.min(.05,e-oi);oi=e,Y.ghostPulse*=Math.exp(-6*t),Y.sectionFlash*=Math.exp(-3*t),Y.dropImpact*=Math.exp(-4*t);let n=I.update(t);if(F.render(n,e,W,Y,G),er.textContent=I.playing?`⏸`:`⏵`,B.classList.toggle(`active`,I.systemActive),V.classList.toggle(`active`,I.micActive),I.duration>0){Math.abs(parseFloat(L.max)-I.duration)>.5&&(L.max=I.duration),Z||(L.value=I.currentTime);let e=I.tempo===null?``:` · ${Math.round(60/I.tempo)}`;tr.textContent=`${ti(I.currentTime)} / ${ti(I.duration)}${e}`}cr.textContent=I.section,requestAnimationFrame(si)}requestAnimationFrame(si);
