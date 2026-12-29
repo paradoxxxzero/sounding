@@ -145,3 +145,62 @@ input[type="range"]::-moz-range-thumb {
 #seek { flex: 1; }
 #vol { width: 80px; }
 #beat { min-width: 78px; }
+
+/* Responsive: mobile devices */
+@media (max-width: 768px) {
+  #controls {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  
+  #seek {
+    order: 10;
+    flex-basis: 100%;
+    margin-top: 4px;
+  }
+  
+  #vol {
+    width: 60px;
+  }
+  
+  button {
+    padding: 8px 12px;
+    font-size: 11px;
+  }
+  
+  #play {
+    width: 48px;
+    font-size: 16px;
+  }
+  
+  #time, #section {
+    font-size: 10px;
+  }
+  
+  #title {
+    font-size: 11px;
+    top: 10px;
+    left: 12px;
+  }
+}
+
+@media (max-width: 480px) {
+  #controls {
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  
+  button {
+    padding: 6px 10px;
+    font-size: 10px;
+  }
+  
+  #beat {
+    min-width: 60px;
+  }
+  
+  #section {
+    min-width: 50px;
+  }
+}

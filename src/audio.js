@@ -100,6 +100,11 @@ export class AudioEngine {
     this.systemActive = false;
     this.systemStream = null;
     this.systemSource = null;
+
+    // microphone capture state
+    this.micActive = false;
+    this.micStream = null;
+    this.micSource = null;
   }
 
   ensureContext() {
@@ -364,6 +369,37 @@ export class AudioEngine {
     this.systemActive = false;
   }
 
+  // --- microphone capture ---
+
+  async startMic() {
+    this.ensureContext();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    this.micStream = stream;
+    this.micSource = this.ctx.createMediaStreamSource(stream);
+    this.micSource.connect(this.analyser);
+    this.micSource.connect(this.analyserFast);
+    this.micActive = true;
+    return stream;
+  }
+
+  stopMic() {
+    if (this.micSource) {
+      this.micSource.disconnect();
+      this.micSource = null;
+    }
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+    }
+    this.micActive = false;
+  }
+
   get currentTime() {
     if (!this.ctx) return 0;
     return this.playing ? this.ctx.currentTime - this.startedAt : this.offset;
@@ -408,7 +444,7 @@ export class AudioEngine {
     this._now += dt;
     const now = this._now;
 
-    if (this.analyser && (this.playing || this.systemActive)) {
+    if (this.analyser && (this.playing || this.systemActive || this.micActive)) {
       this.analyser.getByteFrequencyData(this.freqData);
       this.analyser.getByteTimeDomainData(this.timeData);
 

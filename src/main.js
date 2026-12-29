@@ -18,6 +18,7 @@ const demoBtn = document.getElementById('demo');
 const fileBtn = document.getElementById('file');
 const fileInput = document.getElementById('file-input');
 const systemBtn = document.getElementById('system');
+const micBtn = document.getElementById('mic');
 const beatBtn = document.getElementById('beat');
 const sectionEl = document.getElementById('section');
 const fsBtn = document.getElementById('fs');
@@ -81,6 +82,21 @@ systemBtn.addEventListener('click', async () => {
   } catch (err) {
     console.error('system audio capture failed:', err);
     alert('Could not capture system audio: ' + err.message);
+  }
+});
+
+// --- microphone capture ---
+micBtn.addEventListener('click', async () => {
+  if (audio.micActive) {
+    audio.stopMic();
+    return;
+  }
+  try {
+    await audio.startMic();
+    hint.hidden = true;
+  } catch (err) {
+    console.error('microphone capture failed:', err);
+    alert('Could not access microphone: ' + err.message);
   }
 });
 
@@ -192,6 +208,7 @@ function frame() {
 
   playBtn.textContent = audio.playing ? '⏸' : '⏵';
   systemBtn.classList.toggle('active', audio.systemActive);
+  micBtn.classList.toggle('active', audio.micActive);
   if (audio.duration > 0) {
     if (Math.abs(parseFloat(seekEl.max) - audio.duration) > 0.5) seekEl.max = audio.duration;
     if (!seeking) seekEl.value = audio.currentTime;
