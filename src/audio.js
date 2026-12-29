@@ -56,6 +56,13 @@ export class AudioEngine {
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = this.fftSize;
       this.analyser.smoothingTimeConstant = 0.78;
+      // Full-scale headroom instead of the default -100..-30 dBFS window:
+      // electronic bass routinely exceeds -30 dB and clipped to 255, pinning
+      // the bottom bars at max length (a solid, dynamics-free skirt). Mapping
+      // up to 0 dBFS keeps the bass bars responsive. Render analyser only —
+      // the detection analyser keeps its tuned range.
+      this.analyser.minDecibels = -100;
+      this.analyser.maxDecibels = 0;
       this.analyser.connect(this.mute);
       // Second, lightly smoothed analyser dedicated to onset detection: sharp
       // spectral flux needs fast magnitude changes the render analyser smears.
