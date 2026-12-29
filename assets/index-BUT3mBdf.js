@@ -294,13 +294,16 @@ void main() {
       float h1 = hash(nc);
       float h2 = hash(nc + 37.0);
       vec2 pos = vec2(h1, h2);
-      // slow drift, unique per star; wide stereo → stars wander further apart
-      pos += (0.18 + 0.12 * u_stereoWidth) * vec2(sin(u_time * (0.2 + 0.3 * h1) + h2 * TAU),
+      // slow drift, unique per star; wide stereo → stars wander further apart,
+      // and loud/busy music makes the whole field wander more
+      float drift = 0.18 + 0.12 * u_stereoWidth + 0.20 * u_level + 0.12 * u_activity;
+      pos += drift * vec2(sin(u_time * (0.2 + 0.3 * h1) + h2 * TAU),
                          cos(u_time * (0.2 + 0.3 * h2) + h1 * TAU));
       float dist = length(cf - vec2(float(ox), float(oy)) - pos);
-      // twinkle
-      float tw = 0.5 + 0.5 * sin(u_time * (1.5 + 3.0 * h1) + h2 * TAU);
-      float size = 0.05 + 0.09 * h1;
+      // twinkle — bright, percussive material makes the stars shimmer faster
+      float tw = 0.5 + 0.5 * sin(u_time * (1.5 + 3.0 * h1 + 4.5 * u_treble + 3.0 * u_percussiveness) + h2 * TAU);
+      // stars swell with the low end and flare on each beat
+      float size = (0.05 + 0.09 * h1) * (1.0 + 0.55 * u_bass + 0.50 * beatEnv(7.0) + 0.35 * u_sub);
       float p = exp(-dist * dist / (size * size)) * tw;
       // audio reactivity: brightness follows level, groove, beats and the sub thump
       p *= (0.25 + 0.9 * u_level + 0.7 * groove + 0.6 * beatEnv(6.0) + 0.4 * u_sub);
@@ -406,26 +409,30 @@ void main() {
   }
 
   // aurora curtains: wavy bands of light rising from a wavering base,
-  // with vertical ray structure; swayed gently by the beat phase
-  float sway = 0.12 * hasGrid * sin(phase * TAU);
+  // with vertical ray structure; the music drives their motion — loudness
+  // rocks the sway, beats make them flare upward, treble quickens the rays
+  float sway = (0.12 + 0.30 * u_level) * hasGrid * sin(phase * TAU);
   vec3 aurora = vec3(0.0);
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
-    // wavering base of the curtain; wide stereo stretches the curtains wider
+    // wavering base of the curtain; wide stereo stretches the curtains wider,
+    // and the sub thump makes the base undulate deeper
     float baseWave = fbm(vec2(uv.x * (1.2 + 0.3 * fi) * (1.0 - 0.25 * u_stereoWidth) + t * (0.4 + 0.2 * fi) + sway + fi * 7.3, fi * 3.1));
-    float baseY = -0.15 + 0.4 * baseWave;
+    float baseY = -0.15 + 0.4 * baseWave * (1.0 + 0.5 * u_sub);
     float h = uv.y - baseY;                        // height above the base
+    // the curtains reach higher when the music is loud and flare on each beat
+    float reach = 1.3 * (1.0 + 0.40 * u_level + 0.35 * beatEnv(7.0) + 0.20 * u_bass);
     // (1 - smoothstep) instead of a reversed-edge smoothstep: edge0 > edge1 is
     // undefined behavior per the GLSL ES spec, even though desktop GL tolerates it
-    float rise = (1.0 - smoothstep(0.0, 1.3, h)) * smoothstep(-0.35, 0.05, h);
-    // vertical ray structure
-    float rays = fbm(vec2(uv.x * (5.0 + 1.5 * fi) + t * 1.5 + sway * 2.0, u_time * 0.05 + fi * 11.0));
+    float rise = (1.0 - smoothstep(0.0, reach, h)) * smoothstep(-0.35, 0.05, h);
+    // vertical ray structure — bright, busy material makes the rays shimmer faster
+    float rays = fbm(vec2(uv.x * (5.0 + 1.5 * fi) + t * 1.5 + sway * 2.0, u_time * (0.05 + 0.20 * u_treble + 0.12 * u_activity) + fi * 11.0));
     float rayMask = smoothstep(0.3, 0.8, rays);
     float intensity = rise * (0.35 + 0.65 * rayMask);
     // color: shifted by the brightness descriptor (warm ↔ cool)
     vec3 vc = palette(0.3 + 0.15 * fi + baseWave * 0.3 + u_time * 0.008);
     vc = mix(vc, mix(vec3(0.25, 0.9, 0.55), vec3(0.55, 0.35, 0.95), u_brightness), 0.55);
-    aurora += intensity * vc * (0.22 + 0.4 * u_level + 0.2 * u_sub) * (1.0 - 0.25 * fi);
+    aurora += intensity * vc * (0.22 + 0.45 * u_level + 0.2 * u_sub + 0.25 * groove) * (1.0 - 0.25 * fi);
   }
   col += aurora;
 
