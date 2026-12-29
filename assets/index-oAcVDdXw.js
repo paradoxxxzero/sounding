@@ -465,13 +465,21 @@ void main() {
   float depth = log(r) * 1.5;
   vec2 q = vec2(a, depth - u_time * speed);
 
-  // streaks stretched along the tunnel (depth) axis
-  float n1 = noise(vec2(a * 6.0, q.y * 0.8));
-  float n2 = noise(vec2(a * 13.0 + 50.0, q.y * 1.6));
+  // streaks stretched along the tunnel (depth) axis. The angular coordinate is
+  // sampled on a circle (cos/sin) so the pattern is seamless around the full
+  // 360° — atan2's branch cut along the -x axis would otherwise tear the
+  // streaks into a visible seam. Depth slides the sample point so the streaks
+  // stretch along the tunnel.
+  vec2 circ = vec2(cos(a), sin(a));
+  float n1 = noise(circ * 6.0 + vec2(0.0, q.y * 0.8));
+  float n2 = noise(circ * 13.0 + 50.0 + vec2(0.0, q.y * 1.6));
   float streak = smoothstep(0.55, 0.95, n1 * 0.7 + n2 * 0.3);
 
-  // spectrum mapped around the circumference tints the walls
-  float specBin = texture(u_spectrum, vec2(a / TAU + 0.5, 0.5)).r;
+  // spectrum mapped around the circumference tints the walls; mirrored with a
+  // triangle wave so the mapping is seamless where the angle wraps — the two
+  // ends meet at the same value instead of bass meeting treble at the seam
+  float specT = 1.0 - abs(1.0 - 2.0 * fract((a + PI) / TAU));
+  float specBin = texture(u_spectrum, vec2(specT, 0.5)).r;
 
   vec3 col = vec3(0.0);
   vec3 sc = palette(0.2 + specBin * 0.5 + u_time * 0.05);
