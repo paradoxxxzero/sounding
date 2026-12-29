@@ -306,10 +306,327 @@ void main() {
 
   outColor = vec4(col, 1.0);
 }
+`,t+`
+float superformula(float theta, float m, float n1, float n2, float n3) {
+  float t1 = pow(abs(cos(m * theta * 0.25)), n2);
+  float t2 = pow(abs(sin(m * theta * 0.25)), n3);
+  return pow(t1 + t2, -1.0 / n1);
+}
+
+void main() {
+  initPhase();
+  vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  float r0 = length(uv);
+
+  // minimal field: soft radial falloff so the form is the star
+  vec3 col = palette(u_time * 0.01) * (0.03 + 0.06 * u_level);
+  col *= 0.25 + 0.75 * (1.0 - smoothstep(0.3, 1.9, r0));
+
+  // morphing superformula: bass rounds & swells, treble sharpens, mid sets folds.
+  // m steps through multiples of 4 so the curve always closes cleanly (no seam).
+  float m = 4.0 * (1.0 + floor(u_mid * 2.999));
+  float n1 = 0.3 + 0.6 * u_bass;
+  float n2 = 0.15 + 1.0 * (1.0 - u_treble);
+  float rot = u_time * (0.05 + 0.10 * u_activity) + 0.4 * groove;
+  float scale = (0.30 + 0.16 * u_bass + 0.06 * beatEnv(8.0)) * (1.0 + 0.20 * u_dropEnv);
+
+  vec2 p = mat2(cos(rot), -sin(rot), sin(rot), cos(rot)) * uv;
+  float theta = atan(p.y, p.x);
+  float rs = clamp(superformula(theta, m, n1, n2, n2), 0.05, 4.0) * scale;
+  float d = length(p) - rs;
+
+  float fill = 1.0 - smoothstep(-0.008, 0.015, d);
+  float rim  = exp(-abs(d) * 70.0);
+  float halo = exp(-max(d, 0.0) * 6.0) * 0.35;
+
+  vec3 shapeCol = palette(theta / TAU + 0.15 + u_time * 0.02 + r0 * 0.3);
+  col += fill * shapeCol * (0.35 + 0.5 * u_level + 0.3 * groove);
+  col += rim * (palette(0.6 + u_time * 0.03) * 0.7 + vec3(0.35));
+  col += halo * shapeCol * (0.25 + 0.4 * u_brightness);
+
+  // post
+  col *= mix(vec3(1.06, 0.94, 0.88), vec3(0.90, 0.96, 1.06), u_brightness);
+  col *= 1.0 + 0.4 * beatEnv(12.0) + 0.6 * u_dropEnv + 0.3 * u_sectionFlash;
+  col *= 1.0 - 0.4 * u_calm;
+  col *= 1.0 - 0.45 * smoothstep(0.6, 1.7, r0);
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col = col / (1.0 + 0.5 * col);
+  col = pow(max(col, vec3(0.0)), vec3(0.85));
+  outColor = vec4(col, 1.0);
+}
+`,t+`
+void main() {
+  initPhase();
+  vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  float t = u_time * 0.04; // slow
+
+  // night-sky gradient
+  vec3 col = mix(vec3(0.01, 0.02, 0.05), vec3(0.05, 0.02, 0.07), clamp(uv.y * 0.5 + 0.5, 0.0, 1.0));
+
+  // drifting bokeh motes
+  for (int i = 0; i < 8; i++) {
+    float fi = float(i);
+    vec2 pos = vec2(hash(vec2(fi, 1.0)), hash(vec2(fi, 2.0))) * 2.4 - 1.2;
+    pos += 0.12 * vec2(sin(u_time * 0.2 + fi), cos(u_time * 0.15 + fi * 2.0));
+    float dd = length(uv - pos);
+    float mote = exp(-dd * dd * 50.0) * (0.3 + 0.3 * sin(u_time * 0.8 + fi * 3.0));
+    col += max(mote, 0.0) * palette(fi * 0.12 + u_time * 0.01) * 0.25 * (0.5 + 0.5 * u_level);
+  }
+
+  // aurora curtains: wavy bands of light rising from a wavering base,
+  // with vertical ray structure; swayed gently by the beat phase
+  float sway = 0.12 * hasGrid * sin(phase * TAU);
+  vec3 aurora = vec3(0.0);
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    // wavering base of the curtain
+    float baseWave = fbm(vec2(uv.x * (1.2 + 0.3 * fi) + t * (0.4 + 0.2 * fi) + sway + fi * 7.3, fi * 3.1));
+    float baseY = -0.15 + 0.4 * baseWave;
+    float h = uv.y - baseY;                        // height above the base
+    float rise = smoothstep(1.3, 0.0, h) * smoothstep(-0.35, 0.05, h);
+    // vertical ray structure
+    float rays = fbm(vec2(uv.x * (5.0 + 1.5 * fi) + t * 1.5 + sway * 2.0, u_time * 0.05 + fi * 11.0));
+    float rayMask = smoothstep(0.3, 0.8, rays);
+    float intensity = rise * (0.35 + 0.65 * rayMask);
+    // color: shifted by the brightness descriptor (warm ↔ cool)
+    vec3 vc = palette(0.3 + 0.15 * fi + baseWave * 0.3 + u_time * 0.008);
+    vc = mix(vc, mix(vec3(0.25, 0.9, 0.55), vec3(0.55, 0.35, 0.95), u_brightness), 0.55);
+    aurora += intensity * vc * (0.22 + 0.4 * u_level) * (1.0 - 0.25 * fi);
+  }
+  col += aurora;
+
+  // post: soft, hazy
+  col *= 1.0 - 0.35 * smoothstep(0.5, 1.6, length(uv));
+  col *= 1.0 + 0.15 * beatEnv(10.0) + 0.2 * u_dropEnv;
+  col *= 1.0 - 0.3 * u_calm;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.012;
+  col = col / (1.0 + 0.35 * col);
+  col = pow(max(col, vec3(0.0)), vec3(0.9));
+  outColor = vec4(col, 1.0);
+}
+`,t+`
+void main() {
+  initPhase();
+  vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  float r = length(uv) + 0.0001;
+  float a = atan(uv.y, uv.x);
+
+  // speed rides the energy; beats & drops surge it
+  float speed = 0.8 + 2.5 * u_level + 2.0 * beatEnv(6.0) + 3.0 * u_dropEnv;
+  float depth = log(r) * 1.5;
+  vec2 q = vec2(a, depth - u_time * speed);
+
+  // streaks stretched along the tunnel (depth) axis
+  float n1 = noise(vec2(a * 6.0, q.y * 0.8));
+  float n2 = noise(vec2(a * 13.0 + 50.0, q.y * 1.6));
+  float streak = smoothstep(0.55, 0.95, n1 * 0.7 + n2 * 0.3);
+
+  // spectrum mapped around the circumference tints the walls
+  float specBin = texture(u_spectrum, vec2(a / TAU + 0.5, 0.5)).r;
+
+  vec3 col = vec3(0.0);
+  vec3 sc = palette(0.2 + specBin * 0.5 + u_time * 0.05);
+  col += streak * sc * (0.4 + 0.8 * u_level + 0.5 * specBin) * smoothstep(0.02, 0.25, r);
+
+  // far end of the tunnel glows
+  col += exp(-r * 8.0) * palette(0.6 + u_time * 0.1) * (0.3 + 0.5 * u_level);
+
+  // beat shockwave rings rushing outward
+  float ring = exp(-abs(r - u_beatAge * 3.0) * 15.0) * exp(-u_beatAge * 3.0) * u_beatStrength;
+  col += ring * vec3(0.7, 0.85, 1.0);
+
+  // drop flash + punchy strobe
+  col *= 1.0 + 0.8 * u_dropEnv + 0.5 * u_dropImpact;
+  col *= 1.0 + 0.3 * u_dynamics * beatEnv(12.0);
+
+  // post
+  col *= 1.0 - 0.4 * smoothstep(0.6, 1.6, r);
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.03;
+  col = col / (1.0 + 0.5 * col);
+  col = pow(max(col, vec3(0.0)), vec3(0.85));
+  outColor = vec4(col, 1.0);
+}
+`,t+`
+void main() {
+  initPhase();
+  vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+  float horizon = -0.15;
+  vec3 col = vec3(0.0);
+
+  if (uv.y > horizon) {
+    // ---- sky ----
+    float skyT = clamp((uv.y - horizon) / (1.3 - horizon), 0.0, 1.0);
+    col = mix(vec3(0.35, 0.08, 0.30), vec3(0.03, 0.0, 0.12), skyT);
+
+    // retro sun: swells with bass, slatted lower half
+    vec2 sunPos = vec2(0.0, horizon + 0.28);
+    vec2 sd = uv - sunPos;
+    float sunR = 0.26 + 0.06 * u_bass + 0.03 * beatEnv(6.0);
+    float sunDist = length(sd);
+    float sun = 1.0 - smoothstep(sunR - 0.012, sunR + 0.012, sunDist);
+    float slats = step(0.45, fract(sd.y * 26.0 - u_time * 0.6));
+    float slatMask = sd.y < 0.0 ? slats : 1.0;
+    vec3 sunCol = mix(vec3(1.0, 0.85, 0.25), vec3(1.0, 0.15, 0.45), clamp(sd.y / sunR * 0.5 + 0.5, 0.0, 1.0));
+    col = mix(col, sunCol, sun * slatMask);
+    col += exp(-sunDist * 3.5) * vec3(1.0, 0.35, 0.55) * 0.35 * (0.5 + 0.5 * u_level);
+  } else {
+    // ---- ground: perspective grid ----
+    float py = horizon - uv.y;                 // >0 below horizon
+    float depth = 0.12 / (py + 0.02);          // larger = farther
+    float speed = 1.0 + 3.0 * u_level + 2.0 * beatEnv(7.0);
+    vec2 g = vec2(uv.x * depth * 1.2, depth * 1.2 + u_time * speed);
+    // distance to the nearest grid line in pixel units — fwidth keeps lines thin
+    // at every depth (a fixed width in g-space blows up wide near the viewer)
+    vec2 gd = abs(fract(g + 0.5) - 0.5) / fwidth(g);
+    float gridLine = 1.0 - smoothstep(0.5, 2.0, min(gd.x, gd.y));
+    float fade = exp(-depth * 0.12);
+    vec3 gridCol = mix(vec3(0.0, 0.9, 1.0), vec3(1.0, 0.2, 0.8), clamp(depth * 0.1, 0.0, 1.0));
+    col = gridCol * gridLine * fade * (0.5 + 0.6 * beatEnv(6.0) + 0.3 * u_level);
+    // horizon glow
+    col += exp(-py * 10.0) * vec3(1.0, 0.3, 0.6) * (0.4 + 0.3 * u_level);
+  }
+
+  // post
+  col *= 1.0 + 0.3 * beatEnv(13.0) + 0.5 * u_dropEnv;
+  col *= 1.0 - 0.35 * u_calm;
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col = col / (1.0 + 0.5 * col);
+  col = pow(max(col, vec3(0.0)), vec3(0.85));
+  outColor = vec4(col, 1.0);
+}
+`,t+`
+void main() {
+  initPhase();
+  vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+
+  // zoom pulses with bass + beats; rotation rides mid
+  float scale = 1.3 * (1.0 + 0.25 * beatEnv(7.0) + 0.15 * u_bass);
+  float ang = u_time * 0.05 + u_mid * 1.2;
+  vec2 z = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * (uv * scale);
+
+  // Julia constant morphs slowly + with the music
+  vec2 c = vec2(-0.72 + 0.15 * sin(u_time * 0.11) + 0.10 * u_brightness,
+                 0.18 + 0.12 * cos(u_time * 0.13) + 0.10 * u_activity);
+
+  float iter = 0.0;
+  vec2 zz = z;
+  for (int i = 0; i < 64; i++) {
+    zz = vec2(zz.x * zz.x - zz.y * zz.y, 2.0 * zz.x * zz.y) + c;
+    if (dot(zz, zz) > 16.0) break;
+    iter += 1.0;
+  }
+
+  vec3 col;
+  if (iter >= 64.0) {
+    col = palette(u_time * 0.02) * 0.12; // inside the set: dark tint
+  } else {
+    float sm = iter - log2(log2(dot(zz, zz))) + 4.0; // smooth iteration count
+    col = palette(sm * 0.16 + u_time * 0.02 + u_brightness * 0.5);
+    col *= 0.5 + 0.6 * u_level + 0.3 * groove;
+    col *= smoothstep(0.5, 8.0, sm); // darken the fast-escape far field
+  }
+
+  // spectrum shimmer
+  col += texture(u_spectrum, vec2(clamp(uv.x * 0.5 + 0.5, 0.0, 1.0), 0.5)).r * 0.1 * palette(0.5 + u_time * 0.03);
+
+  // post
+  col *= 1.0 + 0.3 * beatEnv(12.0) + 0.5 * u_dropEnv + 0.3 * u_sectionFlash;
+  col *= 1.0 - 0.35 * u_calm;
+  col *= 1.0 - 0.55 * smoothstep(0.4, 1.5, length(uv));
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col = col / (1.0 + 0.5 * col);
+  col = pow(max(col, vec3(0.0)), vec3(0.85));
+  outColor = vec4(col, 1.0);
+}
+`,t+`
+void main() {
+  initPhase();
+  vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+
+  // orbiting gooey blobs; radii pulse with level + beats
+  float field = 0.0;
+  for (int i = 0; i < 7; i++) {
+    float fi = float(i);
+    float orbit = 0.45 + 0.30 * hash(vec2(fi, 7.0));
+    vec2 center = vec2(
+      sin(u_time * (0.25 + 0.08 * fi) + fi * 2.4) * orbit,
+      cos(u_time * (0.22 + 0.07 * fi) + fi * 1.7) * orbit
+    );
+    float radius = 0.13 + 0.08 * hash(vec2(fi, 3.0))
+                 + 0.04 * sin(u_time * (0.8 + fi * 0.3) + fi)
+                 + 0.06 * u_level + 0.05 * beatEnv(5.0) + 0.06 * u_dropEnv;
+    float dd = length(uv - center);
+    field += (radius * radius) / (dd * dd + 0.0005);
+  }
+
+  float surface = smoothstep(0.95, 1.18, field);
+  float rim = exp(-abs(field - 1.0) * 3.0);
+
+  // fill: log-compress the field so the blob interior doesn't band into
+  // rainbow rings (the raw field spans ~1 at the surface to huge at the core)
+  float flog = log(max(field, 0.0001));
+  vec3 col = palette(0.32 + flog * 0.06 + u_time * 0.02) * surface * (0.4 + 0.5 * u_level + 0.3 * groove);
+  col += rim * palette(0.55 + u_time * 0.03) * (0.3 + 0.4 * u_brightness);
+  col += palette(u_time * 0.01) * 0.03 * (1.0 - surface); // background
+
+  // post
+  col *= mix(vec3(1.06, 0.94, 0.88), vec3(0.90, 0.96, 1.06), u_brightness);
+  col *= 1.0 + 0.3 * beatEnv(12.0) + 0.5 * u_dropEnv;
+  col *= 1.0 - 0.35 * u_calm;
+  col *= 1.0 - 0.4 * smoothstep(0.6, 1.7, length(uv));
+  col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) * 0.02;
+  col = col / (1.0 + 0.5 * col);
+  col = pow(max(col, vec3(0.0)), vec3(0.85));
+  outColor = vec4(col, 1.0);
+}
+`,t+`
+void main() {
+  initPhase();
+  vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+
+  // glitch intensity: beats, drops, activity
+  float glitch = clamp(u_beatStrength * exp(-u_beatAge * 6.0) * 1.5 + u_dropEnv + u_dropImpact + 0.3 * u_activity, 0.0, 1.0);
+
+  // stutter: quantize time when glitching hard
+  float t = u_time;
+  if (glitch > 0.5) t = floor(u_time * 8.0) / 8.0;
+
+  // block displacement: shift random rows horizontally
+  float row = floor((uv.y + 1.0) * 14.0);
+  float rowHash = hash(vec2(row, floor(t * 10.0)));
+  float shift = (rowHash - 0.5) * 0.5 * glitch * step(0.55, rowHash);
+  vec2 guv = vec2(uv.x + shift, uv.y);
+
+  // base: spectrum bands, sampled per channel for RGB separation
+  float sep = 0.006 + 0.025 * glitch;
+  vec2 buv = vec2(guv.x * 0.5 + 0.5, guv.y * 0.5 + 0.5);
+  float rr = texture(u_spectrum, vec2(clamp(buv.x + sep, 0.0, 1.0), 0.5)).r;
+  float gg = texture(u_spectrum, vec2(clamp(buv.x, 0.0, 1.0), 0.5)).r;
+  float bb = texture(u_spectrum, vec2(clamp(buv.x - sep, 0.0, 1.0), 0.5)).r;
+  vec3 col = vec3(rr, gg, bb);
+
+  // tint + vertical energy shaping
+  col *= palette(0.3 + rr * 0.5 + t * 0.05);
+  col *= 0.4 + 0.8 * (1.0 - abs(guv.y) * 0.5);
+
+  // scanlines
+  col *= 0.85 + 0.15 * sin(guv.y * 120.0);
+
+  // random block noise
+  float blockHash = hash(floor(guv * 8.0) + floor(t * 12.0));
+  col += step(0.96, blockHash) * glitch * palette(blockHash * 3.0) * 0.5;
+
+  // post
+  col *= 1.0 + 0.3 * beatEnv(13.0) + 0.4 * u_dropEnv;
+  col *= 1.0 - 0.3 * u_calm;
+  col = col / (1.0 + 0.5 * col);
+  col = pow(max(col, vec3(0.0)), vec3(0.85));
+  outColor = vec4(col, 1.0);
+}
 `],sn=[`u_resolution`,`u_time`,`u_spectrum`,`u_bass`,`u_mid`,`u_treble`,`u_level`,`u_beatStrength`,`u_beatAge`,`u_palette`,`u_dropEnv`,`u_buildTension`,`u_calm`,`u_section`,`u_brightness`,`u_dynamics`,`u_activity`,`u_ghostPulse`,`u_sectionFlash`,`u_dropImpact`,`u_beatPhase`],n=class{constructor(e){this.canvas=e;let t=e.getContext(`webgl2`,{antialias:!1,alpha:!1});if(!t)throw Error(`WebGL2 is not supported by this browser`);this.gl=t,this.programs=on.map(e=>this._buildProgram(rn,e)),this.vao=t.createVertexArray(),t.bindVertexArray(this.vao),this.uniforms=this.programs.map(e=>{let n={};for(let r of sn)n[r]=t.getUniformLocation(e,r);return n}),this.bins=1024,this.spectrumTex=t.createTexture(),t.activeTexture(t.TEXTURE0),t.bindTexture(t.TEXTURE_2D,this.spectrumTex),t.texImage2D(t.TEXTURE_2D,0,t.R8,this.bins,1,0,t.RED,t.UNSIGNED_BYTE,null),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_MIN_FILTER,t.LINEAR),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_MAG_FILTER,t.LINEAR),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_WRAP_S,t.CLAMP_TO_EDGE),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_WRAP_T,t.CLAMP_TO_EDGE);for(let e=0;e<this.programs.length;e++)t.useProgram(this.programs[e]),t.uniform1i(this.uniforms[e].u_spectrum,0)}_buildProgram(e,t){let n=this.gl,r=(e,t)=>{let r=n.createShader(e);if(n.shaderSource(r,t),n.compileShader(r),!n.getShaderParameter(r,n.COMPILE_STATUS)){let e=n.getShaderInfoLog(r),i=t.split(`
 `).map((e,t)=>`${t+1}: ${e}`).join(`
 `);throw Error(`Shader compile failed:
 ${e}
-${i}`)}return r},i=n.createProgram();if(n.attachShader(i,r(n.VERTEX_SHADER,e)),n.attachShader(i,r(n.FRAGMENT_SHADER,t)),n.linkProgram(i),!n.getProgramParameter(i,n.LINK_STATUS))throw Error(`Program link failed: `+n.getProgramInfoLog(i));return i}resize(){let e=Math.min(window.devicePixelRatio||1,2),t=Math.round(this.canvas.clientWidth*e),n=Math.round(this.canvas.clientHeight*e);(this.canvas.width!==t||this.canvas.height!==n)&&(this.canvas.width=t,this.canvas.height=n)}render(e,t,n,r,i){let a=this.gl,o=Math.max(0,Math.min(i|0,this.programs.length-1));this.resize(),a.viewport(0,0,this.canvas.width,this.canvas.height),a.useProgram(this.programs[o]),a.bindVertexArray(this.vao),a.activeTexture(a.TEXTURE0),a.bindTexture(a.TEXTURE_2D,this.spectrumTex),a.texSubImage2D(a.TEXTURE_2D,0,0,0,this.bins,1,a.RED,a.UNSIGNED_BYTE,e.spectrum);let s=this.uniforms[o];a.uniform2f(s.u_resolution,this.canvas.width,this.canvas.height),a.uniform1f(s.u_time,t),a.uniform1f(s.u_bass,e.bass),a.uniform1f(s.u_mid,e.mid),a.uniform1f(s.u_treble,e.treble),a.uniform1f(s.u_level,e.level),a.uniform1f(s.u_beatStrength,e.beatStrength),a.uniform1f(s.u_beatAge,e.beatAge),a.uniform1i(s.u_palette,n),a.uniform1f(s.u_dropEnv,e.dropEnv),a.uniform1f(s.u_buildTension,e.buildTension),a.uniform1f(s.u_calm,e.calm),a.uniform1f(s.u_section,{groove:0,build:1,drop:2,breakdown:3}[e.section]||0),a.uniform1f(s.u_brightness,e.brightness),a.uniform1f(s.u_dynamics,e.dynamics),a.uniform1f(s.u_activity,e.activity),a.uniform1f(s.u_ghostPulse,r?r.ghostPulse:0),a.uniform1f(s.u_sectionFlash,r?r.sectionFlash:0),a.uniform1f(s.u_dropImpact,r?r.dropImpact:0),a.uniform1f(s.u_beatPhase,e.beatPhase!==null&&e.beatPhase!==void 0?e.beatPhase:-1),a.drawArrays(a.TRIANGLES,0,3)}},ln=new URL(`test_track-CFOgWxm-.wav`,import.meta.url).href,T=new n(document.getElementById(`glcanvas`)),E=new e;window.__sounding={audio:E,renderer:T};var D=document.getElementById(`play`),O=document.getElementById(`seek`),un=document.getElementById(`time`),k=document.getElementById(`vol`),A=document.getElementById(`loop`),r=document.getElementById(`palette`),j=document.getElementById(`mode`),M=document.getElementById(`demo`),er=document.getElementById(`file`),N=document.getElementById(`file-input`),P=document.getElementById(`system`),F=document.getElementById(`mic`),I=document.getElementById(`beat`),tr=document.getElementById(`section`),nr=document.getElementById(`fs`),L=document.getElementById(`hint`),R=document.getElementById(`drop-overlay`),z=document.getElementById(`controls`),rr=4,B=0,V=[`ring`,`wave`,`stars`],H=0;function U(e){if(!isFinite(e)||e<0)return`0:00`;let t=Math.floor(e/60),n=Math.floor(e%60);return`${t}:${String(n).padStart(2,`0`)}`}async function W(e){let t=await e.arrayBuffer();await E.loadArrayBuffer(t),L.hidden=!0}er.addEventListener(`click`,()=>N.click()),N.addEventListener(`change`,()=>{N.files[0]&&W(N.files[0])}),M.addEventListener(`click`,async()=>{M.disabled=!0,M.textContent=`…`;try{let e=await fetch(ln);if(!e.ok)throw Error(`HTTP ${e.status}`);await E.loadArrayBuffer(await e.arrayBuffer()),L.hidden=!0}catch(e){console.error(`demo track failed to load:`,e),M.textContent=`demo ✗`}finally{M.disabled=!1,M.textContent===`…`&&(M.textContent=`demo`)}}),P.addEventListener(`click`,async()=>{if(E.systemActive)E.stopSystemAudio();else try{let e=await E.findSystemDevice();if(!e){alert(`System audio loopback not found.
+${i}`)}return r},i=n.createProgram();if(n.attachShader(i,r(n.VERTEX_SHADER,e)),n.attachShader(i,r(n.FRAGMENT_SHADER,t)),n.linkProgram(i),!n.getProgramParameter(i,n.LINK_STATUS))throw Error(`Program link failed: `+n.getProgramInfoLog(i));return i}resize(){let e=Math.min(window.devicePixelRatio||1,2),t=Math.round(this.canvas.clientWidth*e),n=Math.round(this.canvas.clientHeight*e);(this.canvas.width!==t||this.canvas.height!==n)&&(this.canvas.width=t,this.canvas.height=n)}render(e,t,n,r,i){let a=this.gl,o=Math.max(0,Math.min(i|0,this.programs.length-1));this.resize(),a.viewport(0,0,this.canvas.width,this.canvas.height),a.useProgram(this.programs[o]),a.bindVertexArray(this.vao),a.activeTexture(a.TEXTURE0),a.bindTexture(a.TEXTURE_2D,this.spectrumTex),a.texSubImage2D(a.TEXTURE_2D,0,0,0,this.bins,1,a.RED,a.UNSIGNED_BYTE,e.spectrum);let s=this.uniforms[o];a.uniform2f(s.u_resolution,this.canvas.width,this.canvas.height),a.uniform1f(s.u_time,t),a.uniform1f(s.u_bass,e.bass),a.uniform1f(s.u_mid,e.mid),a.uniform1f(s.u_treble,e.treble),a.uniform1f(s.u_level,e.level),a.uniform1f(s.u_beatStrength,e.beatStrength),a.uniform1f(s.u_beatAge,e.beatAge),a.uniform1i(s.u_palette,n),a.uniform1f(s.u_dropEnv,e.dropEnv),a.uniform1f(s.u_buildTension,e.buildTension),a.uniform1f(s.u_calm,e.calm),a.uniform1f(s.u_section,{groove:0,build:1,drop:2,breakdown:3}[e.section]||0),a.uniform1f(s.u_brightness,e.brightness),a.uniform1f(s.u_dynamics,e.dynamics),a.uniform1f(s.u_activity,e.activity),a.uniform1f(s.u_ghostPulse,r?r.ghostPulse:0),a.uniform1f(s.u_sectionFlash,r?r.sectionFlash:0),a.uniform1f(s.u_dropImpact,r?r.dropImpact:0),a.uniform1f(s.u_beatPhase,e.beatPhase!==null&&e.beatPhase!==void 0?e.beatPhase:-1),a.drawArrays(a.TRIANGLES,0,3)}},ln=new URL(`test_track-CFOgWxm-.wav`,import.meta.url).href,T=new n(document.getElementById(`glcanvas`)),E=new e;window.__sounding={audio:E,renderer:T};var D=document.getElementById(`play`),O=document.getElementById(`seek`),un=document.getElementById(`time`),k=document.getElementById(`vol`),A=document.getElementById(`loop`),r=document.getElementById(`palette`),j=document.getElementById(`mode`),M=document.getElementById(`demo`),er=document.getElementById(`file`),N=document.getElementById(`file-input`),P=document.getElementById(`system`),F=document.getElementById(`mic`),I=document.getElementById(`beat`),tr=document.getElementById(`section`),nr=document.getElementById(`fs`),L=document.getElementById(`hint`),R=document.getElementById(`drop-overlay`),z=document.getElementById(`controls`),rr=4,B=0,V=[`ring`,`wave`,`stars`,`monolith`,`aurora`,`warp`,`synth`,`fractal`,`liquid`,`glitch`],H=0;function U(e){if(!isFinite(e)||e<0)return`0:00`;let t=Math.floor(e/60),n=Math.floor(e%60);return`${t}:${String(n).padStart(2,`0`)}`}async function W(e){let t=await e.arrayBuffer();await E.loadArrayBuffer(t),L.hidden=!0}er.addEventListener(`click`,()=>N.click()),N.addEventListener(`change`,()=>{N.files[0]&&W(N.files[0])}),M.addEventListener(`click`,async()=>{M.disabled=!0,M.textContent=`…`;try{let e=await fetch(ln);if(!e.ok)throw Error(`HTTP ${e.status}`);await E.loadArrayBuffer(await e.arrayBuffer()),L.hidden=!0}catch(e){console.error(`demo track failed to load:`,e),M.textContent=`demo ✗`}finally{M.disabled=!1,M.textContent===`…`&&(M.textContent=`demo`)}}),P.addEventListener(`click`,async()=>{if(E.systemActive)E.stopSystemAudio();else try{let e=await E.findSystemDevice();if(!e){alert(`System audio loopback not found.
 
 Run tools/system_audio.sh first, then try again.`);return}await E.startSystemAudio(e.deviceId),L.hidden=!0}catch(e){console.error(`system audio capture failed:`,e),alert(`Could not capture system audio: `+e.message)}}),F.addEventListener(`click`,async()=>{if(E.micActive)E.stopMic();else try{await E.startMic(),L.hidden=!0}catch(e){console.error(`microphone capture failed:`,e),alert(`Could not access microphone: `+e.message)}});var G=[{label:`beat off`,k:null},{label:`beat lo`,k:3},{label:`beat med`,k:2.2},{label:`beat hi`,k:1.4}],K=2;function q(){let e=G[K];E.setSensitivity(e.k),I.textContent=e.label}I.addEventListener(`click`,()=>{K=(K+1)%G.length,q()}),q();var J={ghostPulse:0,sectionFlash:0,dropImpact:0};E.on(`beat`,({strength:e,ghost:t})=>{t&&(J.ghostPulse=Math.min(1,J.ghostPulse+.6*e))}),E.on(`section`,()=>{J.sectionFlash=1}),E.on(`drop`,()=>{J.dropImpact=1}),E.on(`ended`,()=>{L.hidden=!1,L.textContent=`track ended — drop a file or load the demo`});var Y=0;window.addEventListener(`dragenter`,e=>{e.preventDefault(),Y++,R.classList.add(`active`)}),window.addEventListener(`dragover`,e=>e.preventDefault()),window.addEventListener(`dragleave`,()=>{--Y<=0&&(Y=0,R.classList.remove(`active`))}),window.addEventListener(`drop`,e=>{e.preventDefault(),Y=0,R.classList.remove(`active`);let t=e.dataTransfer.files[0];t&&W(t)}),D.addEventListener(`click`,()=>E.toggle()),A.addEventListener(`click`,()=>{E.setLoop(!E.loop),A.classList.toggle(`active`,E.loop)}),k.addEventListener(`input`,()=>E.setVolume(parseFloat(k.value)));var X=!1;function Z(){B=(B+1)%rr}function Q(){H=(H+1)%V.length,j.textContent=V[H]}function ir(){document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}O.addEventListener(`pointerdown`,()=>{X=!0}),window.addEventListener(`pointerup`,()=>{X=!1}),O.addEventListener(`input`,()=>{E.duration&&E.seek(parseFloat(O.value))}),r.addEventListener(`click`,Z),j.addEventListener(`click`,Q),nr.addEventListener(`click`,ir),window.addEventListener(`keydown`,e=>{e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement||(e.code===`Space`?(e.preventDefault(),E.toggle()):e.key===`f`?ir():e.key===`p`?Z():e.key===`m`?Q():e.key===`b`&&(K=(K+1)%G.length,q()))});var ar;function $(){z.classList.remove(`idle`),clearTimeout(ar),ar=setTimeout(()=>z.classList.add(`idle`),3e3)}window.addEventListener(`mousemove`,$),window.addEventListener(`keydown`,$),$();var or=performance.now()/1e3;function sr(){let e=performance.now()/1e3,t=Math.min(.05,e-or);or=e,J.ghostPulse*=Math.exp(-6*t),J.sectionFlash*=Math.exp(-3*t),J.dropImpact*=Math.exp(-4*t);let n=E.update(t);if(T.render(n,e,B,J,H),D.textContent=E.playing?`⏸`:`⏵`,P.classList.toggle(`active`,E.systemActive),F.classList.toggle(`active`,E.micActive),E.duration>0){Math.abs(parseFloat(O.max)-E.duration)>.5&&(O.max=E.duration),X||(O.value=E.currentTime);let e=E.tempo===null?``:` · ${Math.round(60/E.tempo)}`;un.textContent=`${U(E.currentTime)} / ${U(E.duration)}${e}`}tr.textContent=E.section,requestAnimationFrame(sr)}requestAnimationFrame(sr);
